@@ -4,10 +4,14 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.util.Base64
 
 class WatchCreditTelemetryTest {
     @Test
@@ -25,7 +29,6 @@ class WatchCreditTelemetryTest {
             game = "Game",
             gameId = "1234",
         )
-
         val root = Json.parseToJsonElement(payload)
         assertTrue(root is JsonArray)
         val event = (root as JsonArray).single().jsonObject
@@ -35,6 +38,7 @@ class WatchCreditTelemetryTest {
         assertEquals("channel-1", properties["channel_id"]?.jsonPrimitive?.content)
         assertEquals("channel", properties["channel"]?.jsonPrimitive?.content)
         assertEquals("user-1", properties["user_id"]?.jsonPrimitive?.content)
+        assertTrue(properties["user_id"]!!.jsonPrimitive.isString)
         assertEquals("2024-01-01T13:37:42.123Z", properties["client_time"]?.jsonPrimitive?.content)
         assertEquals("Game", properties["game"]?.jsonPrimitive?.content)
         assertEquals("1234", properties["game_id"]?.jsonPrimitive?.content)
@@ -47,6 +51,25 @@ class WatchCreditTelemetryTest {
         assertEquals("true", properties["logged_in"]?.jsonPrimitive?.content)
         assertEquals("false", properties["hidden"]?.jsonPrimitive?.content)
         assertEquals("false", properties["muted"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun minuteWatchedPayloadUsesNumericUserIdWhenNumeric() {
+        val payload = WatchCreditTelemetry.buildMinuteWatchedPayload(
+            WatchCreditSession(
+                broadcastId = "broadcast-1",
+                channelId = "channel-1",
+                channelLogin = "channel",
+                userId = "123456789",
+            ),
+            minutesLogged = 1,
+            secondsOffset = 15,
+            clientTimeMillis = 1_704_116_262_123L,
+        )
+        val properties = (Json.parseToJsonElement(payload) as JsonArray).single().jsonObject["properties"]!!.jsonObject
+        val userIdPrimitive = properties["user_id"]!!.jsonPrimitive
+        assertFalse(userIdPrimitive.isString)
+        assertEquals(123456789L, userIdPrimitive.long)
     }
 
     @Test
@@ -67,6 +90,21 @@ class WatchCreditTelemetryTest {
         val properties = (Json.parseToJsonElement(payload) as JsonArray).single().jsonObject["properties"]!!.jsonObject
         assertEquals("true", properties["hidden"]?.jsonPrimitive?.content)
         assertEquals("true", properties["muted"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun encodeSpadeDataFormPercentEncodesBase64AndRoundTripsJson() {
+        // Choose bytes whose Base64 includes '+', '/', and '=' padding.
+        val sampleJson = "[{\"a\":\"?>?>?\"}]"
+        val form = WatchCreditTelemetry.encodeSpadeDataForm(sampleJson)
+        assertTrue(form.startsWith("data="))
+        val encodedValue = form.removePrefix("data=")
+        assertFalse(encodedValue.contains("+"))
+        assertFalse(encodedValue.contains("/"))
+        assertFalse(encodedValue.contains("="))
+        val base64 = URLDecoder.decode(encodedValue, StandardCharsets.UTF_8.name())
+        val decodedJson = String(Base64.getDecoder().decode(base64), StandardCharsets.UTF_8)
+        assertEquals(sampleJson, decodedJson)
     }
 
     @Test

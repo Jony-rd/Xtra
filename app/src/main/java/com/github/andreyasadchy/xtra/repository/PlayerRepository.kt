@@ -5,7 +5,6 @@ import android.content.Context
 import android.net.http.HttpEngine
 import android.net.http.ProxyOptions
 import android.os.SystemClock
-import android.util.Base64
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
@@ -1168,14 +1167,15 @@ class PlayerRepository(
 
                 val body = WatchCreditTelemetry.buildMinuteWatchedPayload(
                     session = session,
-                    minutesLogged = minutesLogged,
+                    // Twitch web Spade minute-watched beacons always report 1 minute per 60s event.
+                    minutesLogged = 1,
                     secondsOffset = secondsOffset,
                     game = game,
                     gameId = gameId,
                     hidden = hidden,
                     muted = muted,
                 )
-                val spadeRequest = "data=" + Base64.encodeToString(body.toByteArray(), Base64.NO_WRAP)
+                val spadeRequest = WatchCreditTelemetry.encodeSpadeDataForm(body)
 
                 val firstAttempt = postMinuteWatched(networkLibrary, spadeUrl, spadeRequest, minutesLogged, secondsOffset)
                 if (firstAttempt.success) {
@@ -1287,7 +1287,10 @@ class PlayerRepository(
                             url,
                             httpExecutor.value,
                             NetworkUtils.ByteArrayUrlCallback(continuation, timeout),
-                        ).build()
+                        ).apply {
+                            addHeader("User-Agent", WatchCreditTelemetry.WEB_USER_AGENT)
+                            addHeader("Referer", WatchCreditTelemetry.WEB_REFERER)
+                        }.build()
                         timeout.start(request, continuation)
                         request.start()
                         continuation.invokeOnCancellation {
@@ -1298,7 +1301,13 @@ class PlayerRepository(
                     WatchCreditHttpResponse(response.info.httpStatusCode, response.body.decodeToString())
                 }
                 else -> {
-                    okHttpClient.value.newCall(Request.Builder().url(url).build()).executeAsync().use { response ->
+                    okHttpClient.value.newCall(
+                        Request.Builder()
+                            .url(url)
+                            .header("User-Agent", WatchCreditTelemetry.WEB_USER_AGENT)
+                            .header("Referer", WatchCreditTelemetry.WEB_REFERER)
+                            .build(),
+                    ).executeAsync().use { response ->
                         WatchCreditHttpResponse(response.code, response.body.string())
                     }
                 }
@@ -1367,7 +1376,10 @@ class PlayerRepository(
                             httpExecutor.value,
                             NetworkUtils.ByteArrayUrlCallback(continuation, timeout),
                         ).apply {
-                            addHeader("Content-Type", "application/x-www-form-urlencoded")
+                            addHeader("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                            addHeader("User-Agent", WatchCreditTelemetry.WEB_USER_AGENT)
+                            addHeader("Origin", WatchCreditTelemetry.WEB_ORIGIN)
+                            addHeader("Referer", WatchCreditTelemetry.WEB_REFERER)
                             setUploadDataProvider(NetworkUtils.ByteArrayUploadProvider(spadeRequest.toByteArray()), httpExecutor.value)
                         }.build()
                         timeout.start(request, continuation)
@@ -1382,7 +1394,10 @@ class PlayerRepository(
                 else -> {
                     okHttpClient.value.newCall(Request.Builder().apply {
                         url(spadeUrl)
-                        header("Content-Type", "application/x-www-form-urlencoded")
+                        header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                        header("User-Agent", WatchCreditTelemetry.WEB_USER_AGENT)
+                        header("Origin", WatchCreditTelemetry.WEB_ORIGIN)
+                        header("Referer", WatchCreditTelemetry.WEB_REFERER)
                         post(spadeRequest.toRequestBody())
                     }.build()).executeAsync().use { response ->
                         response.code

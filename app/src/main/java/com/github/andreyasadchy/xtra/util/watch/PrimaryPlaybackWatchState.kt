@@ -72,7 +72,12 @@ class PrimaryPlaybackWatchStateStore {
         if (current == null || current.ownerId != ownerId || current.generation != generation) {
             return@synchronized null
         }
-        if (!current.metadata.hasSamePlaybackAs(metadata)) {
+        val resolvedLiveStreamId = current.metadata.contentType == ViewingPlaybackMetadata.CONTENT_TYPE_LIVE &&
+                metadata.contentType == ViewingPlaybackMetadata.CONTENT_TYPE_LIVE &&
+                current.metadata.normalizedChannelId.equals(metadata.normalizedChannelId, ignoreCase = true) &&
+                current.metadata.contentId == null &&
+                !metadata.contentId.isNullOrBlank()
+        if (!current.metadata.hasSamePlaybackAs(metadata) && !resolvedLiveStreamId) {
             val nextGen = ++nextGeneration
             _state.value = PrimaryPlaybackWatchState(
                 ownerId = ownerId,

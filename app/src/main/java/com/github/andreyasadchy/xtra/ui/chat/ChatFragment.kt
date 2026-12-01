@@ -127,6 +127,7 @@ import com.github.andreyasadchy.xtra.util.chat.legacyThreadParentId
 import com.github.andreyasadchy.xtra.util.getAlertDialogBuilder
 import com.github.andreyasadchy.xtra.util.isChatEnabled
 import com.github.andreyasadchy.xtra.util.prefs
+import com.github.andreyasadchy.xtra.util.watch.MultiviewWatchCreditMode
 import com.github.andreyasadchy.xtra.util.watch.WatchCreditStatusMode
 import com.github.andreyasadchy.xtra.util.watch.WatchCreditTracker
 import com.github.andreyasadchy.xtra.util.isTelevision
@@ -3534,11 +3535,13 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 twitchSession.channelLogin
             else -> currentLogin
         }
-        val showTargetAsOther = (mvSummary != null && !mvSummary.isCurrentChannelFocus) ||
+        val dropsPriorityOff = mvSummary != null && mvSummary.dropsFocusChannelLogin == null
+        val showTargetAsOther = (mvSummary != null && !dropsPriorityOff && !mvSummary.isCurrentChannelFocus) ||
             (twitchSession != null && !sessionOnThisChannel && !twitchSession.channelLogin.isNullOrBlank())
 
         dropCreditTargetView?.apply {
             text = when {
+                dropsPriorityOff -> getString(R.string.drops_credit_target_off)
                 showTargetAsOther -> getString(R.string.drops_credit_target_other, targetLogin)
                 sessionOnThisChannel || state.watchStatus?.mode == WatchCreditStatusMode.COUNTING ->
                     getString(R.string.drops_credit_target_you, currentLogin)
@@ -3546,6 +3549,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
             }
             setTextColor(
                 when {
+                    dropsPriorityOff -> 0xFF94A3B8.toInt()
                     showTargetAsOther -> 0xFFFBBF24.toInt()
                     sessionOnThisChannel -> 0xFF86EFAC.toInt()
                     else -> 0xFFCBD5E1.toInt()
@@ -3688,6 +3692,15 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 pillRateSymbol = "⏸"
                 proofMessage = getString(R.string.drops_status_paused_user)
             }
+            status.mode == WatchCreditStatusMode.PAUSED_CAP -> {
+                dotColor = 0xFF94A3B8.toInt()
+                pillRateSymbol = "⏸"
+                val capLabel = if (mvSummary?.mode == MultiviewWatchCreditMode.STRICT_DROPS) "1ch" else "2ch"
+                val pingingName = mvSummary?.dropsFocusChannelLogin
+                    ?: mvSummary?.activePingingChannelLogins
+                    ?: getString(R.string.drops_status_paused_cap_other)
+                proofMessage = getString(R.string.drops_status_paused_cap, capLabel, pingingName)
+            }
             status.mode == WatchCreditStatusMode.MISSING_STREAM_ID -> {
                 dotColor = 0xFFFBBF24.toInt()
                 pillRateSymbol = "~"
@@ -3778,16 +3791,27 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 isGone = true
             } else {
                 isVisible = true
-                val focusName = mvSummary.dropsFocusChannelLogin ?: currentLogin
-                text = if (mvSummary.allCounting) {
-                    getString(R.string.drops_multiview_peers_all, mvSummary.totalStreams, focusName)
-                } else {
-                    getString(
-                        R.string.drops_multiview_peers_partial,
-                        mvSummary.countingStreams,
-                        mvSummary.totalStreams,
-                        focusName,
-                    )
+                val focusName = mvSummary.dropsFocusChannelLogin
+                text = when {
+                    mvSummary.mode == MultiviewWatchCreditMode.STRICT_DROPS && focusName != null ->
+                        getString(R.string.drops_multiview_peers_strict, mvSummary.totalStreams, focusName)
+                    mvSummary.mode == MultiviewWatchCreditMode.STRICT_DROPS ->
+                        getString(R.string.drops_multiview_peers_strict_no_focus, mvSummary.totalStreams)
+                    focusName == null ->
+                        getString(
+                            R.string.drops_multiview_peers_no_focus,
+                            mvSummary.countingStreams,
+                            mvSummary.totalStreams,
+                        )
+                    mvSummary.allCounting ->
+                        getString(R.string.drops_multiview_peers_all, mvSummary.totalStreams, focusName)
+                    else ->
+                        getString(
+                            R.string.drops_multiview_peers_partial,
+                            mvSummary.countingStreams,
+                            mvSummary.totalStreams,
+                            focusName,
+                        )
                 }
             }
         }

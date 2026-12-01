@@ -28,13 +28,27 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
+
+enum class MultiviewWatchCreditMode(val prefValue: String) {
+    DROPS_AND_VIEWS("drops_and_views"),
+    STRICT_DROPS("strict_drops");
+
+    companion object {
+        fun fromPrefValue(raw: String?): MultiviewWatchCreditMode = when (raw) {
+            STRICT_DROPS.prefValue -> STRICT_DROPS
+            else -> DROPS_AND_VIEWS
+        }
+    }
+}
 
 enum class WatchCreditStatusMode {
     COUNTING,
     STARTING,
     PAUSED_REWIND,
     PAUSED_USER,
+    PAUSED_CAP,
     OFFLINE,
     NO_AUTH,
     MISSING_STREAM_ID,
@@ -78,8 +92,8 @@ data class TwitchDropSessionSnapshot(
  * Background / disabled chat) and Multiview tiles.
  *
  * Ensures single-player heartbeats survive ChatFragment/Chat disabled states, counts live
- * buffering, fires fast initial beacons (~6s) while preserving strict 60s cadence, and tracks
- * Multiview viewer + Drops focus attribution independently.
+ * buffering, requires a full 60s minute before sending minute-watched beacons, and enforces
+ * honest Multiview watch-credit caps (Strict 1ch Drops or 2ch Drops+Views).
  */
 class WatchCreditTracker(
     private val applicationContext: Context,
@@ -105,6 +119,13 @@ class WatchCreditTracker(
 
     private val _lastHermesDropEventAtElapsedMs = MutableStateFlow<Long?>(null)
     val lastHermesDropEventAtElapsedMs: StateFlow<Long?> = _lastHermesDropEventAtElapsedMs.asStateFlow()
+    private val _multiviewWatchCreditMode = MutableStateFlow(
+        MultiviewWatchCreditMode.fromPrefValue(
+            applicationContext.prefs().getString(C.MULTIVIEW_WATCH_CREDIT_MODE, null),
+        ),
+    )
+    val multiviewWatchCreditMode: StateFlow<MultiviewWatchCreditMode> = _multiviewWatchCreditMode.asStateFlow()
+    private val multiviewEligibilityListeners = CopyOnWriteArraySet<() -> Unit>()
 
     private val singleScheduleInput = MutableStateFlow(
         WatchCreditScheduleInput(
@@ -120,11 +141,17 @@ class WatchCreditTracker(
 
     @Volatile private var singleObservedGeneration: Long? = null
     @Volatile private var singleObservedChannelKey: String? = null
+    @Volatile private var singleObservedStreamId: String? = null
+    @Volatile private var singleWatchSessionId: Long = 0L
     @Volatile private var singleResolvedStreamId: String? = null
     @Volatile private var singleResolvedGameId: String? = null
     @Volatile private var singleResolvedGameName: String? = null
     @Volatile private var singleStreamOffline: Boolean = false
     @Volatile private var lastSingleNextBeatAtMs: Long? = null
+    @Volatile private var multiviewFocusExplicitlyCleared: Boolean = false
+    @Volatile private var multiviewActiveIdentity: String? = null
+    @Volatile private var multiviewFocusedIdentity: String? = null
+    @Volatile private var multiviewAudioVolumes: Map<String, Float> = emptyMap()
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -162,6 +189,7 @@ class WatchCreditTracker(
         if (playback == null) {
             singleObservedGeneration = null
             singleObservedChannelKey = null
+            singleObservedStreamId = null
             singleResolvedStreamId = null
             singleResolvedGameId = null
             singleResolvedGameName = null
@@ -183,14 +211,18 @@ class WatchCreditTracker(
         val channelId = metadata.normalizedChannelId
         val channelLogin = metadata.channelLogin?.trim()?.takeIf(String::isNotEmpty)
         val chKey = focusKey(channelId, channelLogin)
-        if (singleObservedGeneration != playback.generation || singleObservedChannelKey != chKey) {
+        val channelChanged = singleObservedChannelKey != chKey
+        if (singleObservedGeneration != playback.generation || channelChanged) {
             singleObservedGeneration = playback.generation
-            if (singleObservedChannelKey != chKey) {
+            if (channelChanged) {
                 singleObservedChannelKey = chKey
+                singleObservedStreamId = null
                 singleResolvedStreamId = null
                 singleResolvedGameId = null
                 singleResolvedGameName = null
                 singleStreamOffline = false
+                singleStreamResolveJob?.cancel()
+                singleStreamResolveJob = null
             }
         }
 
@@ -203,6 +235,15 @@ class WatchCreditTracker(
 
         val userId = applicationContext.tokenPrefs().getString(C.USER_ID, null)?.takeIf(String::isNotBlank)
         val isLiveContent = metadata.contentType == ViewingPlaybackMetadata.CONTENT_TYPE_LIVE
+        val streamChanged = activeStreamId != null &&
+            singleObservedStreamId != null &&
+            activeStreamId != singleObservedStreamId
+        if (channelChanged || streamChanged || !isLiveContent || singleWatchSessionId == 0L) {
+            singleWatchSessionId++
+        }
+        if (activeStreamId != null) {
+            singleObservedStreamId = activeStreamId
+        }
         val multiviewOwnsChannel = multiviewStreamForChannel(channelId, channelLogin) != null
 
         if (isLiveContent && !singleStreamOffline && activeStreamId == null &&
@@ -226,7 +267,7 @@ class WatchCreditTracker(
                 channelId = channelId,
                 channelLogin = channelLogin,
                 userId = userId,
-                playbackSessionId = playback.generation,
+                playbackSessionId = singleWatchSessionId,
             )
         } else {
             null
@@ -324,7 +365,14 @@ class WatchCreditTracker(
         gameId: String?,
     ) {
         val currentPlayback = primaryPlaybackWatchState.state.value ?: return
-        if (currentPlayback.generation != session.playbackSessionId) return
+        if (singleWatchSessionId != session.playbackSessionId) return
+        if (!matchesChannel(
+                currentPlayback.metadata.normalizedChannelId,
+                currentPlayback.metadata.channelLogin,
+                session.channelId,
+                session.channelLogin,
+            )
+        ) return
         if (multiviewStreamForChannel(session.channelId, session.channelLogin) != null) return
 
         val networkLibrary = applicationContext.prefs().getString(C.NETWORK_LIBRARY, C.OKHTTP)
@@ -338,7 +386,13 @@ class WatchCreditTracker(
             isSessionCurrent = {
                 val cur = primaryPlaybackWatchState.state.value
                 cur != null &&
-                    cur.generation == session.playbackSessionId &&
+                    singleWatchSessionId == session.playbackSessionId &&
+                    matchesChannel(
+                        cur.metadata.normalizedChannelId,
+                        cur.metadata.channelLogin,
+                        session.channelId,
+                        session.channelLogin,
+                    ) &&
                     cur.liveEligible &&
                     !singleStreamOffline &&
                     applicationContext.tokenPrefs().getString(C.USER_ID, null) == session.userId
@@ -418,6 +472,27 @@ class WatchCreditTracker(
 
     // --- Multiview bridge ---
 
+    fun addMultiviewEligibilityListener(listener: () -> Unit): () -> Unit {
+        multiviewEligibilityListeners += listener
+        return { multiviewEligibilityListeners -= listener }
+    }
+
+    private fun notifyMultiviewEligibilityChanged() {
+        multiviewEligibilityListeners.forEach { listener ->
+            runCatching { listener() }
+        }
+    }
+
+    fun setMultiviewWatchCreditMode(mode: MultiviewWatchCreditMode) {
+        if (_multiviewWatchCreditMode.value == mode) return
+        _multiviewWatchCreditMode.value = mode
+        applicationContext.prefs().edit()
+            .putString(C.MULTIVIEW_WATCH_CREDIT_MODE, mode.prefValue)
+            .apply()
+        refreshMultiviewPriorityFlags()
+        notifyMultiviewEligibilityChanged()
+    }
+
     fun syncMultiviewSession(
         streams: List<Stream>,
         activeIdentity: String?,
@@ -425,31 +500,38 @@ class WatchCreditTracker(
         audioVolumes: Map<String, Float>,
     ) {
         _activeMultiviewStreams.value = streams
+        multiviewActiveIdentity = activeIdentity
+        multiviewFocusedIdentity = focusedIdentity
+        multiviewAudioVolumes = audioVolumes
         if (streams.isEmpty()) {
             clearMultiviewState()
             return
         }
 
-        // Preserve explicit user Drops focus if that channel is still in Multiview.
+        // Preserve explicit user Drops focus if that channel is still in Multiview,
+        // or keep OFF if the user explicitly toggled Drops priority off.
         val currentFocus = _focusedDropsChannelKey.value
         val currentFocusStillPresent = currentFocus != null && streams.any {
             matchesChannelKey(currentFocus, it.channelId, it.channelLogin)
         }
         if (!currentFocusStillPresent) {
-            val defaultStream = streams.firstOrNull { stream ->
-                val id = stream.channelId?.let { "id:${it.lowercase(Locale.ROOT)}" }
-                val login = stream.channelLogin?.let { "login:${it.lowercase(Locale.ROOT)}" }
-                (activeIdentity != null && (activeIdentity.equals(id, true) || activeIdentity.equals(login, true))) ||
-                    (focusedIdentity != null && (focusedIdentity.equals(id, true) || focusedIdentity.equals(login, true)))
-            } ?: streams.firstOrNull { stream ->
-                val id = stream.channelId?.let { "id:${it.lowercase(Locale.ROOT)}" }
-                val login = stream.channelLogin?.let { "login:${it.lowercase(Locale.ROOT)}" }
-                (audioVolumes[id] ?: audioVolumes[login] ?: 0f) > 0.01f
-            } ?: streams.first()
-            _focusedDropsChannelKey.value = focusKey(defaultStream.channelId, defaultStream.channelLogin)
+            if (multiviewFocusExplicitlyCleared) {
+                _focusedDropsChannelKey.value = null
+            } else {
+                val defaultStream = streams.firstOrNull { stream ->
+                    val id = stream.channelId?.let { "id:${it.lowercase(Locale.ROOT)}" }
+                    val login = stream.channelLogin?.let { "login:${it.lowercase(Locale.ROOT)}" }
+                    (activeIdentity != null && (activeIdentity.equals(id, true) || activeIdentity.equals(login, true))) ||
+                        (focusedIdentity != null && (focusedIdentity.equals(id, true) || focusedIdentity.equals(login, true)))
+                } ?: streams.firstOrNull { stream ->
+                    val id = stream.channelId?.let { "id:${it.lowercase(Locale.ROOT)}" }
+                    val login = stream.channelLogin?.let { "login:${it.lowercase(Locale.ROOT)}" }
+                    (audioVolumes[id] ?: audioVolumes[login] ?: 0f) > 0.01f
+                } ?: streams.first()
+                _focusedDropsChannelKey.value = focusKey(defaultStream.channelId, defaultStream.channelLogin)
+            }
         }
 
-        // Clean stale mv: entries for streams no longer in Multiview and update priority flags.
         val validMvKeys = streams.map { channelKey(it.channelId, it.channelLogin, inMultiview = true) }.toSet()
         _channelStatuses.update { map ->
             map.filterKeys { !it.startsWith("mv:") || it in validMvKeys }
@@ -460,11 +542,35 @@ class WatchCreditTracker(
                 }
         }
         handlePrimaryPlaybackChanged(primaryPlaybackWatchState.state.value)
+        notifyMultiviewEligibilityChanged()
     }
 
     fun setDropsFocusChannel(channelId: String?, channelLogin: String?) {
         val key = focusKey(channelId, channelLogin) ?: return
+        multiviewFocusExplicitlyCleared = false
         _focusedDropsChannelKey.value = key
+        refreshMultiviewPriorityFlags()
+        notifyMultiviewEligibilityChanged()
+    }
+
+    fun clearDropsFocus() {
+        multiviewFocusExplicitlyCleared = true
+        _focusedDropsChannelKey.value = null
+        refreshMultiviewPriorityFlags()
+        notifyMultiviewEligibilityChanged()
+    }
+
+    fun toggleDropsFocusChannel(channelId: String?, channelLogin: String?): Boolean {
+        return if (_focusedDropsChannelKey.value != null && isDropsPriorityChannel(channelId, channelLogin)) {
+            clearDropsFocus()
+            false
+        } else {
+            setDropsFocusChannel(channelId, channelLogin)
+            true
+        }
+    }
+
+    private fun refreshMultiviewPriorityFlags() {
         _channelStatuses.update { map ->
             map.mapValues { (k, v) ->
                 if (k.startsWith("mv:")) {
@@ -481,8 +587,30 @@ class WatchCreditTracker(
         if (focused != null) {
             return matchesChannelKey(focused, channelId, channelLogin)
         }
+        if (multiviewFocusExplicitlyCleared) {
+            return false
+        }
         val first = mvStreams.firstOrNull() ?: return true
         return matchesChannel(first.channelId, first.channelLogin, channelId, channelLogin)
+    }
+
+    fun isMultiviewChannelCreditEligible(
+        channelId: String?,
+        channelLogin: String?,
+        candidateChannelKeys: Set<String>? = null,
+    ): Boolean {
+        val targetKey = focusKey(channelId, channelLogin) ?: return false
+        val eligible = selectEligibleMultiviewKeys(
+            streams = _activeMultiviewStreams.value,
+            mode = _multiviewWatchCreditMode.value,
+            dropsFocusKey = _focusedDropsChannelKey.value,
+            focusExplicitlyCleared = multiviewFocusExplicitlyCleared,
+            activeIdentity = multiviewActiveIdentity,
+            focusedIdentity = multiviewFocusedIdentity,
+            audioVolumes = multiviewAudioVolumes,
+            candidateChannelKeys = candidateChannelKeys,
+        )
+        return targetKey in eligible
     }
 
     fun updateMultiviewTileStatus(
@@ -519,7 +647,18 @@ class WatchCreditTracker(
                 isMuted = isMuted,
                 inMultiview = true,
                 isDropsPriority = priority,
-                nextPingAtElapsedMs = nextPingAtElapsedMs ?: existing?.nextPingAtElapsedMs,
+                nextPingAtElapsedMs = if (
+                    effectiveMode == WatchCreditStatusMode.PAUSED_CAP ||
+                    effectiveMode == WatchCreditStatusMode.PAUSED_USER ||
+                    effectiveMode == WatchCreditStatusMode.PAUSED_REWIND ||
+                    effectiveMode == WatchCreditStatusMode.OFFLINE ||
+                    effectiveMode == WatchCreditStatusMode.NO_AUTH ||
+                    effectiveMode == WatchCreditStatusMode.MISSING_STREAM_ID
+                ) {
+                    null
+                } else {
+                    nextPingAtElapsedMs ?: existing?.nextPingAtElapsedMs
+                },
                 activeStreamId = streamId ?: existing?.activeStreamId,
                 gameId = gameId ?: existing?.gameId,
                 gameName = gameName ?: existing?.gameName,
@@ -567,6 +706,10 @@ class WatchCreditTracker(
     fun clearMultiviewState() {
         _activeMultiviewStreams.value = emptyList()
         _focusedDropsChannelKey.value = null
+        multiviewFocusExplicitlyCleared = false
+        multiviewActiveIdentity = null
+        multiviewFocusedIdentity = null
+        multiviewAudioVolumes = emptyMap()
         _channelStatuses.update { map -> map.filterKeys { !it.startsWith("mv:") } }
         handlePrimaryPlaybackChanged(primaryPlaybackWatchState.state.value)
     }
@@ -651,8 +794,67 @@ class WatchCreditTracker(
         }
 
     companion object {
-        const val FIRST_BEAT_DELAY_MS = 6_000L
+        const val FIRST_BEAT_DELAY_MS = 60_000L
         const val MINUTE_INTERVAL_MS = 60_000L
+
+        fun channelFocusKey(channelId: String?, channelLogin: String?): String? =
+            focusKey(channelId, channelLogin)
+
+        internal fun selectEligibleMultiviewKeys(
+            streams: List<Stream>,
+            mode: MultiviewWatchCreditMode,
+            dropsFocusKey: String?,
+            focusExplicitlyCleared: Boolean,
+            activeIdentity: String?,
+            focusedIdentity: String?,
+            audioVolumes: Map<String, Float>,
+            candidateChannelKeys: Set<String>? = null,
+        ): Set<String> {
+            if (streams.isEmpty()) return emptySet()
+            val maxAllowed = when (mode) {
+                MultiviewWatchCreditMode.STRICT_DROPS -> 1
+                MultiviewWatchCreditMode.DROPS_AND_VIEWS -> 2
+            }
+            val orderedKeys = buildList {
+                if (dropsFocusKey != null) {
+                    add(dropsFocusKey)
+                } else if (!focusExplicitlyCleared) {
+                    streams.firstOrNull()?.let { first ->
+                        focusKey(first.channelId, first.channelLogin)?.let(::add)
+                    }
+                }
+                fun addMatching(identity: String?) {
+                    if (identity.isNullOrBlank()) return
+                    streams.firstOrNull { stream ->
+                        val id = stream.channelId?.let { "id:${it.lowercase(Locale.ROOT)}" }
+                        val login = stream.channelLogin?.let { "login:${it.lowercase(Locale.ROOT)}" }
+                        identity.equals(id, true) || identity.equals(login, true)
+                    }?.let { stream ->
+                        focusKey(stream.channelId, stream.channelLogin)?.let(::add)
+                    }
+                }
+                addMatching(focusedIdentity)
+                addMatching(activeIdentity)
+                streams.filter { stream ->
+                    val id = stream.channelId?.let { "id:${it.lowercase(Locale.ROOT)}" }
+                    val login = stream.channelLogin?.let { "login:${it.lowercase(Locale.ROOT)}" }
+                    (audioVolumes[id] ?: audioVolumes[login] ?: 0f) > 0.01f
+                }.forEach { stream ->
+                    focusKey(stream.channelId, stream.channelLogin)?.let(::add)
+                }
+                streams.forEach { stream ->
+                    focusKey(stream.channelId, stream.channelLogin)?.let(::add)
+                }
+            }.distinct()
+
+            val selected = linkedSetOf<String>()
+            for (key in orderedKeys) {
+                if (candidateChannelKeys != null && key !in candidateChannelKeys) continue
+                selected += key
+                if (selected.size >= maxAllowed) break
+            }
+            return selected
+        }
 
         private fun channelKey(channelId: String?, channelLogin: String?, inMultiview: Boolean): String {
             val prefix = if (inMultiview) "mv:" else "single:"

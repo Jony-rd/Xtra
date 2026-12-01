@@ -2624,6 +2624,8 @@ Tap to search everywhere</string>
     <string name="drops_status_sync_delayed">Pings OK (#%1$d) · Twitch sync delayed</string>
     <string name="drops_status_paused_rewind">Paused · Live rewind</string>
     <string name="drops_status_paused_user">Paused · Stream paused</string>
+    <string name="drops_status_paused_cap">Paused · %1$s cap (pinging %2$s)</string>
+    <string name="drops_status_paused_cap_other">active streams</string>
     <string name="drops_status_offline">Stream offline</string>
     <string name="drops_status_no_auth">Sign in required for Drops</string>
     <string name="drops_status_ping_failed">Ping failed · Retrying in %1$s</string>
@@ -2636,8 +2638,12 @@ Tap to search everywhere</string>
     <string name="drops_flag_audio">Audio</string>
     <string name="drops_flag_bg">BG</string>
     <string name="drops_flag_muted">Muted</string>
-    <string name="drops_multiview_peers_all">All %1$d counting · Views OK ✓ · Drops: %2$s</string>
-    <string name="drops_multiview_peers_partial">%1$d/%2$d counting · Drops: %3$s</string>
+    <string name="drops_credit_target_off">Views only (★ OFF)</string>
+    <string name="drops_multiview_peers_all">%1$d/%1$d pinging · Views &amp; Drops OK · ★%2$s</string>
+    <string name="drops_multiview_peers_partial">%1$d/%2$d pinging (2ch cap) · Drops: ★%3$s</string>
+    <string name="drops_multiview_peers_strict">1/%1$d pinging (1ch Max Speed) · Drops: ★%2$s</string>
+    <string name="drops_multiview_peers_no_focus">%1$d/%2$d pinging (2ch cap) · ★ OFF</string>
+    <string name="drops_multiview_peers_strict_no_focus">1/%1$d pinging (1ch mode) · ★ OFF</string>
     <string name="drops_ago_now">just now</string>
     <string name="drops_ago_seconds">%1$ds ago</string>
     <string name="drops_countdown_seconds">%1$ds</string>

@@ -163,8 +163,6 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             AddMultiviewStreamsSheet.RESULT_KEY,
             viewLifecycleOwner,
         ) { _, result ->
-            (requireContext().applicationContext as XtraApp).xtraModule.streamPreviewCoordinator
-                .setMultiviewPickerActive(false)
             unlockControls()
             result.parcelableArrayList<Stream>(AddMultiviewStreamsSheet.RESULT_STREAMS)?.let(viewModel::addStreams)
         }
@@ -172,8 +170,6 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             AddMultiviewStreamsSheet.DISMISSED_KEY,
             viewLifecycleOwner,
         ) { _, _ ->
-            (requireContext().applicationContext as XtraApp).xtraModule.streamPreviewCoordinator
-                .setMultiviewPickerActive(false)
             unlockControls()
         }
 
@@ -245,7 +241,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         if ((activity as? MainActivity)?.playerFragment != null) return
         (requireContext().applicationContext as XtraApp).xtraModule.streamPreviewCoordinator.apply {
             setMultiviewPlaybackActive(true)
-            setMultiviewPickerActive(childFragmentManager.findFragmentByTag(AddMultiviewStreamsSheet.TAG) != null)
+            setMultiviewPickerActive(false)
         }
         enterImmersiveMode()
         (activity as? MainActivity)?.prepareMultiviewPictureInPicture()
@@ -789,6 +785,8 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     }
 
     private fun showAddStreamSheet() {
+        if (childFragmentManager.findFragmentByTag(AddMultiviewStreamsSheet.TAG) != null) return
+        MultiviewStreamDeckDialog.dismiss()
         val freeSlots = MAX_STREAMS - latestState.streams.size
         if (freeSlots <= 0) {
             Toast.makeText(requireContext(), R.string.multiview_max_streams, Toast.LENGTH_SHORT).show()
@@ -796,8 +794,6 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         }
         revealControls()
         lockControls()
-        (requireContext().applicationContext as XtraApp).xtraModule.streamPreviewCoordinator
-            .setMultiviewPickerActive(true)
         AddMultiviewStreamsSheet.newInstance(latestState.identities, freeSlots)
             .show(childFragmentManager, AddMultiviewStreamsSheet.TAG)
     }
@@ -1007,16 +1003,18 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
 
     private fun setControlsOverlayVisible(visible: Boolean) {
         val binding = _binding ?: return
-        if (binding.controlsOverlay.parent === binding.chatHeader) {
-            binding.controlsOverlay.isVisible = true
-        } else {
-            binding.controlsOverlay.isVisible = visible
+        val targetVisible = if (binding.controlsOverlay.parent === binding.chatHeader) true else visible
+        if (binding.controlsOverlay.isVisible != targetVisible) {
+            binding.controlsOverlay.isVisible = targetVisible
         }
-
-        // The toolbar is an overlay. Do not reserve vertical space for it:
-        // the compact layouts are intentionally edge-to-edge.
-        binding.videoGrid.updatePadding(0, 0, 0, 0)
-        binding.multiviewContent.doOnLayout { renderTileBounds() }
+        if (binding.videoGrid.paddingLeft != 0 ||
+            binding.videoGrid.paddingTop != 0 ||
+            binding.videoGrid.paddingRight != 0 ||
+            binding.videoGrid.paddingBottom != 0
+        ) {
+            binding.videoGrid.updatePadding(0, 0, 0, 0)
+            binding.multiviewContent.doOnLayout { renderTileBounds() }
+        }
     }
 
     private fun lockControls() {
@@ -1030,64 +1028,101 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     }
 
     private fun moveControlsToChatHeader() {
+        val targetHeight = dp(CHAT_HEADER_DP)
         if (binding.controlsOverlay.parent !== binding.chatHeader) {
             (binding.controlsOverlay.parent as? ViewGroup)?.removeView(binding.controlsOverlay)
             binding.chatHeader.addView(
                 binding.controlsOverlay,
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(CHAT_HEADER_DP),
+                    targetHeight,
                 ).apply {
                     gravity = Gravity.CENTER_VERTICAL
                 },
             )
         }
-
-        binding.controlsOverlay.background = null
-        binding.controlsOverlay.minimumHeight = dp(CHAT_HEADER_DP)
+        if (binding.controlsOverlay.background != null) {
+            binding.controlsOverlay.background = null
+        }
+        if (binding.controlsOverlay.minimumHeight != targetHeight) {
+            binding.controlsOverlay.minimumHeight = targetHeight
+        }
+        val backLp = binding.backButton.layoutParams as? ViewGroup.MarginLayoutParams
+        if (backLp != null && backLp.marginEnd != dp(4)) {
+            backLp.marginEnd = dp(4)
+            binding.backButton.layoutParams = backLp
+        }
         setToolbarButtonSize(CHAT_HEADER_DP)
-        binding.controlsOverlay.isVisible = true
     }
 
     private fun moveControlsToVideo() {
+        val targetHeight = dp(56)
         if (binding.controlsOverlay.parent !== binding.multiviewContent) {
             (binding.controlsOverlay.parent as? ViewGroup)?.removeView(binding.controlsOverlay)
             binding.multiviewContent.addView(
                 binding.controlsOverlay,
                 FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(56),
+                    targetHeight,
                     Gravity.BOTTOM or Gravity.START,
                 ),
             )
+            binding.controlsOverlay.background =
+                ContextCompat.getDrawable(requireContext(), R.drawable.bg_multiview_toolbar)
         }
-
-        binding.controlsOverlay.background =
-            ContextCompat.getDrawable(requireContext(), R.drawable.bg_multiview_toolbar)
-        binding.controlsOverlay.minimumHeight = dp(56)
+        if (binding.controlsOverlay.minimumHeight != targetHeight) {
+            binding.controlsOverlay.minimumHeight = targetHeight
+        }
+        val backLp = binding.backButton.layoutParams as? ViewGroup.MarginLayoutParams
+        if (backLp != null && backLp.marginEnd != dp(12)) {
+            backLp.marginEnd = dp(12)
+            binding.backButton.layoutParams = backLp
+        }
         setToolbarButtonSize(56)
         positionVideoToolbar()
     }
 
     private fun positionVideoToolbar() {
+        val targetHeight = dp(56)
+        val margin = dp(8)
+        val targetGravity = Gravity.BOTTOM or Gravity.START
+        val existing = binding.controlsOverlay.layoutParams as? FrameLayout.LayoutParams
+        if (existing != null &&
+            existing.width == ViewGroup.LayoutParams.WRAP_CONTENT &&
+            existing.height == targetHeight &&
+            existing.gravity == targetGravity &&
+            existing.leftMargin == margin &&
+            existing.bottomMargin == margin &&
+            existing.topMargin == 0 &&
+            existing.rightMargin == 0
+        ) {
+            return
+        }
         binding.controlsOverlay.layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
-            dp(56),
-            Gravity.BOTTOM or Gravity.START,
+            targetHeight,
+            targetGravity,
         ).apply {
-            setMargins(dp(8), 0, 0, dp(8))
+            setMargins(margin, 0, 0, margin)
         }
     }
 
     private fun setToolbarButtonSize(sizeDp: Int) {
-        val p = dp(if (sizeDp >= 56) 3 else if (sizeDp >= 40) 2 else 2)
+        val sizePx = dp(sizeDp)
+        val p = dp(if (sizeDp >= 56) 3 else 2)
         for (index in 0 until binding.controlsOverlay.childCount) {
             val child = binding.controlsOverlay.getChildAt(index)
-            child.layoutParams = child.layoutParams.apply {
-                width = dp(sizeDp)
-                height = dp(sizeDp)
+            val lp = child.layoutParams
+            if (lp.width != sizePx || lp.height != sizePx) {
+                lp.width = sizePx
+                lp.height = sizePx
+                child.layoutParams = lp
             }
-            child.setPadding(p, p, p, p)
+            if (child.paddingLeft != p || child.paddingTop != p ||
+                child.paddingRight != p || child.paddingBottom != p
+            ) {
+                child.setPadding(p, p, p, p)
+            }
         }
     }
 
@@ -1413,7 +1448,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         private const val LANDSCAPE_CHAT_WEIGHT = 0.25f
         private const val LANDSCAPE_SIDE_WEIGHT = 0.20f
         // Height of the chat header (streamer name, and the toolbar icons in portrait).
-        private const val CHAT_HEADER_DP = 34
+        private const val CHAT_HEADER_DP = 40
         // Keeps at least this much chat visible in portrait (e.g. with the keyboard open).
         private const val PORTRAIT_MIN_CHAT_DP = 160
         // Must match mainRight in MultiviewLayoutManager for 2 streams with chat off.

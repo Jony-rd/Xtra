@@ -4,7 +4,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
+import java.util.Base64
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -24,6 +27,10 @@ internal data class WatchCreditMinute(
 
 object WatchCreditTelemetry {
     const val LOG_TAG = "XtraWatchCredit"
+    const val WEB_USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    const val WEB_ORIGIN = "https://www.twitch.tv"
+    const val WEB_REFERER = "https://www.twitch.tv/"
 
     private val spadeUrlRegex = Regex(
         """(?i)[\"']?(?:spadeUrl|spade_url|beacon_url)[\"']?\s*:\s*[\"'](https?://[^\"'\s<>]+)[\"']""",
@@ -66,7 +73,12 @@ object WatchCreditTelemetry {
                     put("muted", muted)
                     put("player", "site")
                     put("seconds_offset", secondsOffset)
-                    put("user_id", session.userId)
+                    val numericUserId = session.userId.toLongOrNull()
+                    if (numericUserId != null) {
+                        put("user_id", numericUserId)
+                    } else {
+                        put("user_id", session.userId)
+                    }
                 }
             })
         }
@@ -81,6 +93,11 @@ object WatchCreditTelemetry {
     fun extractSettingsUrl(content: String): String? = settingsUrlRegex
         .find(content.replace("\\/", "/"))
         ?.value
+
+    fun encodeSpadeDataForm(payloadJson: String): String {
+        val base64 = Base64.getEncoder().encodeToString(payloadJson.toByteArray(StandardCharsets.UTF_8))
+        return "data=" + URLEncoder.encode(base64, StandardCharsets.UTF_8.name())
+    }
 
     fun isSuccessfulStatus(statusCode: Int): Boolean = statusCode in 200..299
 

@@ -654,6 +654,7 @@ class StreamMedia3Runtime(
         return generation.builder.buildExoPlayer(
             ExoPlayer.Builder(playerContext).apply {
                 configure(generation.adaptiveLiveController, generation.adaptiveLiveLoadControl)
+                setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK)
                 setVideoChangeFrameRateStrategy(androidx.media3.common.C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
             },
         ).also {

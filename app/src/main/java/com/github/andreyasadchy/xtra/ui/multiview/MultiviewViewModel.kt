@@ -32,6 +32,7 @@ import com.github.andreyasadchy.xtra.util.httpProxyHost
 import com.github.andreyasadchy.xtra.util.httpProxyPort
 import com.github.andreyasadchy.xtra.util.prefs
 import com.github.andreyasadchy.xtra.util.watch.ChannelWatchCreditStatus
+import com.github.andreyasadchy.xtra.util.watch.MultiviewWatchCreditMode
 import com.github.andreyasadchy.xtra.util.watch.WatchCreditTracker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -86,6 +87,7 @@ class MultiviewViewModel(
                 session.channelId,
                 session.channelLogin,
             ) ?: true
+            val hasExplicitPriority = watchCreditTracker?.focusedDropsChannelKey?.value != null
             val sendResult = playerRepository.sendMinuteWatchedDetailed(
                 networkLibrary = networkLibrary,
                 userId = session.userId,
@@ -98,8 +100,8 @@ class MultiviewViewModel(
                 secondsOffset = secondsOffset,
                 game = game,
                 gameId = gameId,
-                hidden = !isDropsPriority,
-                muted = !isDropsPriority,
+                hidden = false,
+                muted = hasExplicitPriority && !isDropsPriority,
             )
             watchCreditTracker?.recordMultiviewHeartbeat(
                 channelId = session.channelId,
@@ -600,6 +602,21 @@ class MultiviewViewModel(
             channelId = status?.channelId ?: stream.channelId,
             channelLogin = status?.channelLogin ?: stream.channelLogin,
         )
+    }
+
+    fun toggleDropsPriorityChannel(stream: Stream): Boolean {
+        val status = watchCreditTracker?.statusForChannel(stream.channelId, stream.channelLogin)
+        return watchCreditTracker?.toggleDropsFocusChannel(
+            channelId = status?.channelId ?: stream.channelId,
+            channelLogin = status?.channelLogin ?: stream.channelLogin,
+        ) ?: false
+    }
+
+    fun multiviewWatchCreditMode(): MultiviewWatchCreditMode =
+        watchCreditTracker?.multiviewWatchCreditMode?.value ?: MultiviewWatchCreditMode.DROPS_AND_VIEWS
+
+    fun setMultiviewWatchCreditMode(mode: MultiviewWatchCreditMode) {
+        watchCreditTracker?.setMultiviewWatchCreditMode(mode)
     }
 
     private fun updatePlaybackSnapshot(identity: String, snapshot: MultiviewPlaybackSnapshot) {

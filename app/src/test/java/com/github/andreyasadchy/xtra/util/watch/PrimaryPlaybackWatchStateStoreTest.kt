@@ -83,6 +83,32 @@ class PrimaryPlaybackWatchStateStoreTest {
         assertNull(store.state.value)
     }
 
+
+    @Test
+    fun resolvingLiveContentIdFromNullPreservesPlaybackGeneration() {
+        val store = PrimaryPlaybackWatchStateStore()
+        val owner = store.newOwnerId()
+        val initialMetadata = ViewingPlaybackMetadata(
+            channelId = "channel-1",
+            channelLogin = "channel",
+            channelName = "Channel",
+            channelImage = null,
+            contentType = ViewingPlaybackMetadata.CONTENT_TYPE_LIVE,
+            contentId = null,
+        )
+        val generation = store.begin(owner, initialMetadata, liveEligible = true)
+        val updated = store.update(
+            ownerId = owner,
+            generation = generation,
+            metadata = initialMetadata.copy(contentId = "broadcast-resolved"),
+            isPlaying = true,
+            isBuffering = false,
+            liveEligible = true,
+        )
+        assertEquals(generation, updated)
+        assertEquals("broadcast-resolved", store.state.value?.metadata?.contentId)
+    }
+
     private fun metadata(contentId: String = "broadcast-1") = ViewingPlaybackMetadata(
         channelId = "channel-1",
         channelLogin = "channel",

@@ -55,6 +55,7 @@ import com.github.andreyasadchy.xtra.ui.multiview.MultiviewViewModel
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewLiveHealth
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewQualityPolicy
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewPlaybackSnapshot
+import com.github.andreyasadchy.xtra.util.watch.MultiviewWatchCreditMode
 import com.github.andreyasadchy.xtra.util.watch.WatchCreditStatusMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -330,6 +331,7 @@ object MultiviewStreamDeckDialog {
             val cardVolumeUpdaters = mutableMapOf<String, (Float) -> Unit>()
             val cardPillUpdaters = mutableListOf<() -> Unit>()
             var syncSystemVolumeUi: (() -> Unit)? = null
+            var refreshWatchModeUi: (() -> Unit)? = null
 
             val dismissRunnable = Runnable { overlayRef?.dismissFn?.invoke() }
             fun resetDismissTimer() {
@@ -371,6 +373,7 @@ object MultiviewStreamDeckDialog {
                         emptyMap()
                     }
                     healthUpdaters.forEach { (id, updater) -> updater(healthMap[id]) }
+                    refreshWatchModeUi?.invoke()
                     syncSystemVolumeUi?.invoke()
                     uiHandler.postDelayed(this, HEALTH_REFRESH_MS)
                 }
@@ -464,8 +467,10 @@ object MultiviewStreamDeckDialog {
                 initialState = initialState,
                 cardVolumeUpdaters = cardVolumeUpdaters,
                 cardPillUpdaters = cardPillUpdaters,
+                healthUpdaters = healthUpdaters,
             )
             masterCardRef = masterBus.card
+            refreshWatchModeUi = masterBus.refreshWatchMode
             chassis.addView(masterBus.card)
 
             // 4. Stream mixer channel strips
@@ -503,7 +508,10 @@ object MultiviewStreamDeckDialog {
                     cardPillUpdaters = cardPillUpdaters,
                     cardVolumeUpdaters = cardVolumeUpdaters,
                     healthUpdaters = healthUpdaters,
-                    onMasterRefresh = { masterBus.refreshPills() },
+                    onMasterRefresh = {
+                        masterBus.refreshPills()
+                        masterBus.refreshWatchMode()
+                    },
                     onOpenNormalPlayer = { id ->
                         cleanupOverlay()
                         onOpenNormalPlayer(id)
@@ -1046,6 +1054,7 @@ object MultiviewStreamDeckDialog {
         val card: LinearLayout,
         val refreshPills: () -> Unit,
         val updateAudioUi: (Float, Boolean) -> Unit,
+        val refreshWatchMode: () -> Unit,
     )
 
     private fun buildMasterBusModule(
@@ -1053,6 +1062,7 @@ object MultiviewStreamDeckDialog {
         initialState: MultiviewSessionState,
         cardVolumeUpdaters: Map<String, (Float) -> Unit>,
         cardPillUpdaters: List<() -> Unit>,
+        healthUpdaters: Map<String, (MultiviewLiveHealth?) -> Unit>,
     ): MasterBusModule {
         val masterCard = LinearLayout(ui.context).apply {
             orientation = LinearLayout.VERTICAL
@@ -1309,10 +1319,108 @@ object MultiviewStreamDeckDialog {
         }
         masterCard.addView(masterFaderRow)
 
+        val watchModeRow = LinearLayout(ui.context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = ui.dp(4)
+            }
+        }
+        val watchSummaryLabel = TextView(ui.context).apply {
+            textSize = if (ui.isLandscape) 8.5f else 9f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(Color.parseColor("#CBD5E1"))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = ui.dp(4)
+            }
+        }
+        watchModeRow.addView(watchSummaryLabel)
+
+        fun makeModePill(label: String): TextView = TextView(ui.context).apply {
+            text = label
+            textSize = if (ui.isLandscape) 8.5f else 9f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ui.dp(if (ui.isLandscape) 22 else 24),
+            ).apply {
+                marginStart = ui.dp(3.5f)
+            }
+        }
+        val strictBtn = makeModePill("1CH DROPS")
+        val twoChBtn = makeModePill("2CH +VIEWS")
+        watchModeRow.addView(strictBtn)
+        watchModeRow.addView(twoChBtn)
+
+        fun refreshWatchModeUi() {
+            val mode = ui.viewModel.multiviewWatchCreditMode()
+            val streams = ui.stateProvider().streams
+            val activeStatuses = streams.mapNotNull { ui.viewModel.watchCreditStatus(it) }
+            val pingingCount = activeStatuses.count {
+                it.mode == WatchCreditStatusMode.COUNTING || it.mode == WatchCreditStatusMode.STARTING
+            }
+            val priorityStream = streams.firstOrNull { ui.viewModel.isDropsPriorityChannel(it) }
+            val priorityTag = priorityStream?.let { "★${ui.displayName(it)}" } ?: "★OFF"
+            val capTag = if (mode == MultiviewWatchCreditMode.STRICT_DROPS) "1CH MAX" else "2CH CAP"
+            watchSummaryLabel.text = "$capTag · $pingingCount/${streams.size} PING · $priorityTag"
+
+            val strictSelected = mode == MultiviewWatchCreditMode.STRICT_DROPS
+            strictBtn.background = ui.deckRipple(
+                if (strictSelected) {
+                    ui.make3DKeycap(COLOR_PURPLE_GLASS_TOP, COLOR_PURPLE_GLASS_BOTTOM, COLOR_PURPLE_SHADOW, COLOR_PURPLE_STROKE, 5.5f, 2.5f)
+                } else {
+                    ui.make3DKeycap(COLOR_UNSEL_GLASS_TOP, COLOR_UNSEL_GLASS_BOTTOM, COLOR_UNSEL_SHADOW, COLOR_UNSEL_STROKE, 5.5f, 2.5f)
+                },
+            )
+            strictBtn.setTextColor(Color.parseColor(if (strictSelected) "#F3E8FF" else COLOR_UNSEL_TEXT))
+            ui.centerKeycapText(strictBtn, depthDp = 2.5f, sidePadDp = 7f)
+
+            val twoChSelected = mode == MultiviewWatchCreditMode.DROPS_AND_VIEWS
+            twoChBtn.background = ui.deckRipple(
+                if (twoChSelected) {
+                    ui.make3DKeycap(COLOR_CYAN_GLASS_TOP, COLOR_CYAN_GLASS_BOTTOM, COLOR_CYAN_SHADOW, COLOR_CYAN_STROKE, 5.5f, 2.5f)
+                } else {
+                    ui.make3DKeycap(COLOR_UNSEL_GLASS_TOP, COLOR_UNSEL_GLASS_BOTTOM, COLOR_UNSEL_SHADOW, COLOR_UNSEL_STROKE, 5.5f, 2.5f)
+                },
+            )
+            twoChBtn.setTextColor(Color.parseColor(if (twoChSelected) "#CCFBF1" else COLOR_UNSEL_TEXT))
+            ui.centerKeycapText(twoChBtn, depthDp = 2.5f, sidePadDp = 7f)
+        }
+
+        fun applyWatchMode(mode: MultiviewWatchCreditMode) {
+            ui.viewModel.setMultiviewWatchCreditMode(mode)
+            refreshWatchModeUi()
+            val latestHealth = try {
+                ui.healthProvider()
+            } catch (_: Throwable) {
+                emptyMap()
+            }
+            healthUpdaters.forEach { (id, updater) -> updater(latestHealth[id]) }
+        }
+        strictBtn.setOnClickListener {
+            strictBtn.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            applyWatchMode(MultiviewWatchCreditMode.STRICT_DROPS)
+        }
+        twoChBtn.setOnClickListener {
+            twoChBtn.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            applyWatchMode(MultiviewWatchCreditMode.DROPS_AND_VIEWS)
+        }
+        refreshWatchModeUi()
+        masterCard.addView(watchModeRow)
+
         return MasterBusModule(
             card = masterCard,
             refreshPills = { refreshMasterPills(recomputeSelection = true) },
             updateAudioUi = ::updateMasterAudioUi,
+            refreshWatchMode = ::refreshWatchModeUi,
         )
     }
 
@@ -1740,7 +1848,7 @@ object MultiviewStreamDeckDialog {
                 marginEnd = ui.dp(3.5f)
             }
             setOnClickListener {
-                ui.viewModel.selectDropsPriorityChannel(stream)
+                ui.viewModel.toggleDropsPriorityChannel(stream)
                 performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 val latestHealth = try {
                     ui.healthProvider()
@@ -1748,6 +1856,7 @@ object MultiviewStreamDeckDialog {
                     emptyMap()
                 }
                 healthUpdaters.forEach { (id, updater) -> updater(latestHealth[id]) }
+                onMasterRefresh()
             }
         }
         row1.addView(watchPill)
@@ -1797,6 +1906,11 @@ object MultiviewStreamDeckDialog {
         healthUpdaters[identity] = { health ->
             val credit = ui.viewModel.watchCreditStatus(stream)
             val isDropsTarget = credit?.isDropsPriority ?: ui.viewModel.isDropsPriorityChannel(stream)
+            val capSuffix = if (ui.viewModel.multiviewWatchCreditMode() == MultiviewWatchCreditMode.STRICT_DROPS) {
+                "1ch"
+            } else {
+                "2ch"
+            }
             val (watchLabel, watchTextHex, watchStrokeHex, watchFillHex) = when (credit?.mode) {
                 WatchCreditStatusMode.COUNTING -> if (isDropsTarget) {
                     arrayOf("✓★", "#4ADE80", "#CCC084FC", "#80051F10")
@@ -1815,6 +1929,12 @@ object MultiviewStreamDeckDialog {
                     "#B3F59E0B",
                     "#80221604",
                 )
+                WatchCreditStatusMode.PAUSED_CAP -> arrayOf(
+                    if (isDropsTarget) "⏸★" else "⏸$capSuffix",
+                    "#94A3B8",
+                    "#7764748B",
+                    "#800E1322",
+                )
                 WatchCreditStatusMode.PAUSED_USER, WatchCreditStatusMode.PAUSED_REWIND -> arrayOf(
                     if (isDropsTarget) "⏸★" else "⏸",
                     "#94A3B8",
@@ -1830,8 +1950,10 @@ object MultiviewStreamDeckDialog {
             }
             watchPill.text = watchLabel
             watchPill.contentDescription = when {
+                credit?.mode == WatchCreditStatusMode.PAUSED_CAP ->
+                    "Paused by $capSuffix Twitch cap. Tap to make this stream Drops priority."
                 credit?.mode == WatchCreditStatusMode.COUNTING && isDropsTarget ->
-                    "Twitch counting watch credit and Drops priority"
+                    "Twitch counting watch credit and Drops priority. Tap to turn star off."
                 credit?.mode == WatchCreditStatusMode.COUNTING ->
                     "Twitch counting watch credit. Tap to use for Drops."
                 else ->

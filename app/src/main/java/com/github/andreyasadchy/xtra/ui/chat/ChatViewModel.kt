@@ -116,6 +116,7 @@ import com.github.andreyasadchy.xtra.util.chat.ViewerParticipationCache
 import com.github.andreyasadchy.xtra.util.prefs
 import com.github.andreyasadchy.xtra.util.watch.ChannelWatchCreditStatus
 import com.github.andreyasadchy.xtra.util.watch.TwitchDropSessionSnapshot
+import com.github.andreyasadchy.xtra.util.watch.MultiviewWatchCreditMode
 import com.github.andreyasadchy.xtra.util.watch.WatchCreditStatusMode
 import com.github.andreyasadchy.xtra.util.watch.WatchCreditTelemetry
 import com.github.andreyasadchy.xtra.util.watch.WatchCreditTracker
@@ -267,8 +268,11 @@ internal fun personalSevenTvEmotesForPicker(
 data class MultiviewDropPeerSummary(
     val totalStreams: Int = 0,
     val countingStreams: Int = 0,
+    val confirmedOkStreams: Int = 0,
     val allCounting: Boolean = false,
+    val mode: MultiviewWatchCreditMode = MultiviewWatchCreditMode.DROPS_AND_VIEWS,
     val dropsFocusChannelLogin: String? = null,
+    val activePingingChannelLogins: String? = null,
     val isCurrentChannelFocus: Boolean = true,
 )
 
@@ -4766,23 +4770,46 @@ class ChatViewModel(
         mvStreams: List<Stream>,
         statuses: Map<String, ChannelWatchCreditStatus>,
         focusedKey: String?,
+        mode: MultiviewWatchCreditMode,
         expectedChannelId: String?,
         expectedChannelLogin: String,
     ): MultiviewDropPeerSummary? {
         if (mvStreams.isEmpty()) return null
         val mvStatuses = statuses.filterKeys { it.startsWith("mv:") }.values
-        val countingCount = mvStatuses.count {
+        val activeCount = mvStatuses.count {
             it.mode == WatchCreditStatusMode.COUNTING || it.mode == WatchCreditStatusMode.STARTING
         }
-        val priorityStream = mvStreams.firstOrNull {
-            tracker.isDropsPriorityChannel(it.channelId, it.channelLogin)
-        } ?: mvStreams.firstOrNull()
-        val isCurrentFocus = tracker.isDropsPriorityChannel(expectedChannelId, expectedChannelLogin)
+        val okCount = mvStatuses.count { it.mode == WatchCreditStatusMode.COUNTING }
+        val priorityStream = if (focusedKey != null) {
+            mvStreams.firstOrNull {
+                tracker.isDropsPriorityChannel(it.channelId, it.channelLogin)
+            }
+        } else {
+            null
+        }
+        val isCurrentFocus = focusedKey != null &&
+            tracker.isDropsPriorityChannel(expectedChannelId, expectedChannelLogin)
+        val focusName = if (focusedKey != null) {
+            priorityStream?.channelLogin ?: priorityStream?.channelName ?: focusedKey
+        } else {
+            null
+        }
+        val activeLogins = mvStatuses
+            .filter { it.mode == WatchCreditStatusMode.COUNTING || it.mode == WatchCreditStatusMode.STARTING }
+            .mapNotNull { it.channelLogin?.takeIf(String::isNotBlank) }
+            .distinct()
+            .joinToString(", ")
+            .takeIf(String::isNotBlank)
         return MultiviewDropPeerSummary(
             totalStreams = mvStreams.size,
-            countingStreams = countingCount,
-            allCounting = mvStreams.isNotEmpty() && countingCount >= mvStreams.size,
-            dropsFocusChannelLogin = priorityStream?.channelLogin ?: priorityStream?.channelName ?: focusedKey,
+            countingStreams = activeCount,
+            confirmedOkStreams = okCount,
+            allCounting = mvStreams.size <= 2 &&
+                mode == MultiviewWatchCreditMode.DROPS_AND_VIEWS &&
+                okCount >= mvStreams.size,
+            mode = mode,
+            dropsFocusChannelLogin = focusName,
+            activePingingChannelLogins = activeLogins,
             isCurrentChannelFocus = isCurrentFocus,
         )
     }
@@ -4800,10 +4827,10 @@ class ChatViewModel(
             combine(
                 tracker.channelStatuses,
                 tracker.activeMultiviewStreams,
-                tracker.focusedDropsChannelKey,
+                tracker.focusedDropsChannelKey.combine(tracker.multiviewWatchCreditMode) { k, m -> k to m },
                 tracker.twitchDropSession,
                 tracker.lastHermesDropEventAtElapsedMs,
-            ) { statuses, mvStreams, focusedKey, session, hermesAt ->
+            ) { statuses, mvStreams, (focusedKey, mvMode), session, hermesAt ->
                 if (activeChannelId != expectedChannelId ||
                     activeChannelLogin != expectedChannelLogin ||
                     predictionSessionToken != expectedSessionToken
@@ -4816,6 +4843,7 @@ class ChatViewModel(
                     mvStreams = mvStreams,
                     statuses = statuses,
                     focusedKey = focusedKey,
+                    mode = mvMode,
                     expectedChannelId = expectedChannelId,
                     expectedChannelLogin = expectedChannelLogin,
                 )
@@ -4827,18 +4855,9 @@ class ChatViewModel(
                 val okPings = channelStatus?.consecutiveOkPings ?: 0
                 if (okPings > lastObservedOkPings) {
                     lastObservedOkPings = okPings
-                    val currentState = _dropsUiState.value
-                    val hasUnstarted = currentState.drops.any { !it.isClaimed && it.currentMinutesWatched == 0 }
-                    val sessionNotAttributed = session == null ||
-                        !WatchCreditTracker.matchesChannel(
-                            session.channelId,
-                            session.channelLogin,
-                            expectedChannelId,
-                            expectedChannelLogin,
-                        )
-                    if (hasUnstarted || sessionNotAttributed) {
-                        dropsWakeEvents.trySend(Unit)
-                    }
+                    // Reconcile Twitch session & inventory right after each minute-watched ping
+                    // so progress updates even if Hermes events are delayed or missed.
+                    dropsWakeEvents.trySend(Unit)
                 }
                 _dropsUiState.update { state ->
                     state.copy(
@@ -4900,6 +4919,7 @@ class ChatViewModel(
             var currentSessionResult: CurrentDropSessionResult? = null
             var retainedSessionProgressAt = 0L
             var nextInventoryRefreshAt = 0L
+            var forceInventoryRefresh = false
             var inventoryFailureCount = 0
             var observedSessionGeneration = dropsSessionGeneration.get()
 
@@ -4914,8 +4934,12 @@ class ChatViewModel(
                 predictionSessionToken == expectedSessionToken
             ) {
                 if (nextDelayMillis > 0L) {
-                    withTimeoutOrNull(nextDelayMillis) {
+                    val wokenEarly = withTimeoutOrNull(nextDelayMillis) {
                         dropsWakeEvents.receive()
+                    } != null
+                    if (wokenEarly) {
+                        forceInventoryRefresh = true
+                        nextInventoryRefreshAt = 0L
                     }
                     if (!isActive ||
                         activeChannelId != expectedChannelId ||
@@ -4940,7 +4964,9 @@ class ChatViewModel(
                     }
                     val showDropsNow = applicationContext.prefs().getBoolean(C.CHAT_DROPS_SHOW, true)
                     val now = SystemClock.elapsedRealtime()
-                    val shouldRefreshInventory = now >= nextInventoryRefreshAt
+                    val shouldRefreshInventory = forceInventoryRefresh || now >= nextInventoryRefreshAt
+                    val forceInvNow = forceInventoryRefresh
+                    forceInventoryRefresh = false
 
                     // Parallel fetch: channel catalog, active drop session, and inventory simultaneously.
                     var polledSessionResult: CurrentDropSessionResult? = null
@@ -4957,7 +4983,7 @@ class ChatViewModel(
                             null
                         }
                         val inventoryDeferred = if (shouldRefreshInventory) {
-                            async { dropsRepository.refreshInventory() }
+                            async { dropsRepository.refreshInventory(force = forceInvNow) }
                         } else {
                             null
                         }

@@ -18,6 +18,7 @@ import kotlinx.coroutines.selects.onTimeout
 import kotlin.random.Random
 
 private const val WATCH_CREDIT_MINUTE_INTERVAL_MILLIS = 60_000L
+private const val WATCH_CREDIT_WAKE_SLICE_MILLIS = 10_000L
 
 internal data class WatchCreditScheduleInput(
     val session: WatchCreditSession?,
@@ -158,9 +159,14 @@ internal class WatchCreditScheduler(
                 }
                 onNextBeatScheduled?.invoke(now + remaining)
 
+                val waitMillis = if (repeatIntervalMillis >= WATCH_CREDIT_WAKE_SLICE_MILLIS) {
+                    minOf(remaining, WATCH_CREDIT_WAKE_SLICE_MILLIS)
+                } else {
+                    remaining
+                }
                 val inputChange = async { input.first { it != current } }
                 val deadlineReached = select {
-                    onTimeout(remaining) { true }
+                    onTimeout(waitMillis) { true }
                     inputChange.onAwait { false }
                 }
                 if (!deadlineReached) continue
