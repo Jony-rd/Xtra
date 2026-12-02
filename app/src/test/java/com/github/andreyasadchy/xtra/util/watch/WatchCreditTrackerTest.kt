@@ -19,53 +19,41 @@ class WatchCreditTrackerTest {
             mode = MultiviewWatchCreditMode.STRICT_DROPS,
             dropsFocusKey = "id:3",
             focusExplicitlyCleared = false,
-            activeIdentity = "id:1",
-            focusedIdentity = "id:2",
-            audioVolumes = mapOf("id:1" to 1f),
         )
         assertEquals(setOf("id:3"), eligible)
     }
 
     @Test
-    fun dropsAndViewsModeCapsMultiviewToTwoStreamsWithPriorityFirst() {
+    fun dropsAndViewsModeCapsMultiviewToTwoStreamsWithPriorityAndFirstStream() {
         val eligible = WatchCreditTracker.selectEligibleMultiviewKeys(
             streams = streams,
             mode = MultiviewWatchCreditMode.DROPS_AND_VIEWS,
             dropsFocusKey = "id:3",
             focusExplicitlyCleared = false,
-            activeIdentity = "id:2",
-            focusedIdentity = "id:4",
-            audioVolumes = emptyMap(),
         )
-        assertEquals(setOf("id:3", "id:4"), eligible)
+        assertEquals(setOf("id:3", "id:1"), eligible)
     }
 
     @Test
-    fun clearedStarPriorityUsesFocusedOrAudioStreamsUpToCap() {
+    fun clearedStarPriorityPrioritizesFirstAndSecondStreamsInOrder() {
         val eligible = WatchCreditTracker.selectEligibleMultiviewKeys(
             streams = streams,
             mode = MultiviewWatchCreditMode.DROPS_AND_VIEWS,
             dropsFocusKey = null,
             focusExplicitlyCleared = true,
-            activeIdentity = "id:4",
-            focusedIdentity = null,
-            audioVolumes = mapOf("id:2" to 0.8f),
         )
-        assertEquals(setOf("id:4", "id:2"), eligible)
+        assertEquals(setOf("id:1", "id:2"), eligible)
     }
 
     @Test
-    fun pausedOrUnavailablePriorityStreamAllowsNextActiveStreamIntoCap() {
+    fun pausedOrUnavailablePriorityStreamAllowsNextOrderedStreamIntoCap() {
         val eligible = WatchCreditTracker.selectEligibleMultiviewKeys(
             streams = streams,
             mode = MultiviewWatchCreditMode.STRICT_DROPS,
             dropsFocusKey = "id:3",
             focusExplicitlyCleared = false,
-            activeIdentity = "id:2",
-            focusedIdentity = null,
-            audioVolumes = emptyMap(),
             candidateChannelKeys = setOf("id:1", "id:2", "id:4"),
         )
-        assertEquals(setOf("id:2"), eligible)
+        assertEquals(setOf("id:1"), eligible)
     }
 }

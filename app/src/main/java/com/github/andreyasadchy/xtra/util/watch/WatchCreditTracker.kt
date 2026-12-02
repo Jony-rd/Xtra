@@ -149,9 +149,6 @@ class WatchCreditTracker(
     @Volatile private var singleStreamOffline: Boolean = false
     @Volatile private var lastSingleNextBeatAtMs: Long? = null
     @Volatile private var multiviewFocusExplicitlyCleared: Boolean = false
-    @Volatile private var multiviewActiveIdentity: String? = null
-    @Volatile private var multiviewFocusedIdentity: String? = null
-    @Volatile private var multiviewAudioVolumes: Map<String, Float> = emptyMap()
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -500,9 +497,6 @@ class WatchCreditTracker(
         audioVolumes: Map<String, Float>,
     ) {
         _activeMultiviewStreams.value = streams
-        multiviewActiveIdentity = activeIdentity
-        multiviewFocusedIdentity = focusedIdentity
-        multiviewAudioVolumes = audioVolumes
         if (streams.isEmpty()) {
             clearMultiviewState()
             return
@@ -605,9 +599,6 @@ class WatchCreditTracker(
             mode = _multiviewWatchCreditMode.value,
             dropsFocusKey = _focusedDropsChannelKey.value,
             focusExplicitlyCleared = multiviewFocusExplicitlyCleared,
-            activeIdentity = multiviewActiveIdentity,
-            focusedIdentity = multiviewFocusedIdentity,
-            audioVolumes = multiviewAudioVolumes,
             candidateChannelKeys = candidateChannelKeys,
         )
         return targetKey in eligible
@@ -707,9 +698,6 @@ class WatchCreditTracker(
         _activeMultiviewStreams.value = emptyList()
         _focusedDropsChannelKey.value = null
         multiviewFocusExplicitlyCleared = false
-        multiviewActiveIdentity = null
-        multiviewFocusedIdentity = null
-        multiviewAudioVolumes = emptyMap()
         _channelStatuses.update { map -> map.filterKeys { !it.startsWith("mv:") } }
         handlePrimaryPlaybackChanged(primaryPlaybackWatchState.state.value)
     }
@@ -805,9 +793,6 @@ class WatchCreditTracker(
             mode: MultiviewWatchCreditMode,
             dropsFocusKey: String?,
             focusExplicitlyCleared: Boolean,
-            activeIdentity: String?,
-            focusedIdentity: String?,
-            audioVolumes: Map<String, Float>,
             candidateChannelKeys: Set<String>? = null,
         ): Set<String> {
             if (streams.isEmpty()) return emptySet()
@@ -822,25 +807,6 @@ class WatchCreditTracker(
                     streams.firstOrNull()?.let { first ->
                         focusKey(first.channelId, first.channelLogin)?.let(::add)
                     }
-                }
-                fun addMatching(identity: String?) {
-                    if (identity.isNullOrBlank()) return
-                    streams.firstOrNull { stream ->
-                        val id = stream.channelId?.let { "id:${it.lowercase(Locale.ROOT)}" }
-                        val login = stream.channelLogin?.let { "login:${it.lowercase(Locale.ROOT)}" }
-                        identity.equals(id, true) || identity.equals(login, true)
-                    }?.let { stream ->
-                        focusKey(stream.channelId, stream.channelLogin)?.let(::add)
-                    }
-                }
-                addMatching(focusedIdentity)
-                addMatching(activeIdentity)
-                streams.filter { stream ->
-                    val id = stream.channelId?.let { "id:${it.lowercase(Locale.ROOT)}" }
-                    val login = stream.channelLogin?.let { "login:${it.lowercase(Locale.ROOT)}" }
-                    (audioVolumes[id] ?: audioVolumes[login] ?: 0f) > 0.01f
-                }.forEach { stream ->
-                    focusKey(stream.channelId, stream.channelLogin)?.let(::add)
                 }
                 streams.forEach { stream ->
                     focusKey(stream.channelId, stream.channelLogin)?.let(::add)

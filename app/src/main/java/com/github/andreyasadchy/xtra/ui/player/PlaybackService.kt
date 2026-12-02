@@ -682,6 +682,7 @@ class PlaybackService : MediaSessionService() {
                         backgroundPlaybackStartedAtMs = null
                     }
                     updateVaft(player)
+                    updateViewingStats(player)
                     updateViewedProgressSync(player)
                 }
 

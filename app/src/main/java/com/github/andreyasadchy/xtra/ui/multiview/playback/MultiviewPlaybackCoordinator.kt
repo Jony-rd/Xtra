@@ -354,9 +354,15 @@ class MultiviewPlaybackCoordinator(
         }
     }
 
+    private fun isBackgroundDropsPriority(slot: MultiviewPlayerSlot): Boolean {
+        val tracker = watchCreditTracker ?: return false
+        return tracker.focusedDropsChannelKey.value != null &&
+            tracker.isDropsPriorityChannel(slot.stream.channelId, slot.stream.channelLogin)
+    }
+
     private fun shouldPlayWhenReady(slot: MultiviewPlayerSlot): Boolean {
         return (slot.shouldPlay && foreground) ||
-            (slot.shouldPlay && backgroundPlayback && configuredVolume(slot) > 0f)
+            (slot.shouldPlay && backgroundPlayback && (configuredVolume(slot) > 0f || isBackgroundDropsPriority(slot)))
     }
 
     fun onStart() {
@@ -379,7 +385,7 @@ class MultiviewPlaybackCoordinator(
             val needsPrepare = slot.hasMediaSource &&
                 (slot.player.playbackState == Player.STATE_IDLE || slot.player.playbackState == Player.STATE_ENDED)
             val missingSource = !slot.hasMediaSource && slot.loadJob?.isActive != true
-            val wasSlotPlayingInBackground = wasPlayingInBackground && configuredVolume(slot) > 0f
+            val wasSlotPlayingInBackground = wasPlayingInBackground && (configuredVolume(slot) > 0f || isBackgroundDropsPriority(slot))
             val currentConfig = effectiveConfiguration(slot)
             val staleConfig = slot.configurationFingerprint != null &&
                 slot.configurationFingerprint != currentConfig.fingerprint
