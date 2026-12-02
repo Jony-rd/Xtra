@@ -112,7 +112,7 @@ internal class WatchCreditScheduler(
     ) -> Unit,
     nextSecondsOffset: () -> Int = { Random.nextInt(60) },
     private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
-    repeatIntervalMillis: Long = WATCH_CREDIT_MINUTE_INTERVAL_MILLIS,
+    private val repeatIntervalMillis: Long = WATCH_CREDIT_MINUTE_INTERVAL_MILLIS,
     initialDelayMillisOverride: Long? = null,
     countBuffering: Boolean = false,
     private val onNextBeatScheduled: ((Long?) -> Unit)? = null,
