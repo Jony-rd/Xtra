@@ -402,8 +402,8 @@ class MultiviewPlaybackCoordinator(
         lastStoppedRealtimeMs = null
         val staleAfterIdle = stoppedAt != null &&
             (SystemClock.elapsedRealtime() - stoppedAt) >= STALE_PLAYLIST_IDLE_MS
+        slots.values.forEach { it.pausedForBackground = false }
         slots.values.forEach { slot ->
-            slot.pausedForBackground = false
             ensureWatchCreditStarted(slot)
             ensureMetadataResolved(slot)
             restoreBackgroundVideo(slot)
@@ -412,7 +412,7 @@ class MultiviewPlaybackCoordinator(
             val needsPrepare = slot.hasMediaSource &&
                 (slot.player.playbackState == Player.STATE_IDLE || slot.player.playbackState == Player.STATE_ENDED)
             val missingSource = !slot.hasMediaSource && slot.loadJob?.isActive != true
-            val wasSlotPlayingInBackground = wasPlayingInBackground && (configuredVolume(slot) > 0f || isBackgroundDropsPriority(slot))
+            val wasSlotPlayingInBackground = wasPlayingInBackground && shouldPlayInBackground(slot)
             val currentConfig = effectiveConfiguration(slot)
             val staleConfig = slot.configurationFingerprint != null &&
                 slot.configurationFingerprint != currentConfig.fingerprint
@@ -1742,7 +1742,7 @@ class MultiviewPlaybackCoordinator(
     }
 
     private fun maintainBackgroundPlaybackService() {
-        val shouldPrepare = lifecycleStarted &&
+        val shouldPrepare = (lifecycleStarted || backgroundPlayback) &&
             applicationContext.prefs().getBoolean(C.SETTINGS_BACKGROUND_PLAYBACK, true) &&
             slots.values.any { it.shouldPlay && (configuredVolume(it) > 0f || isBackgroundDropsPriority(it)) }
         if (!shouldPrepare) {

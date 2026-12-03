@@ -2624,8 +2624,8 @@ Tap to search everywhere</string>
     <string name="drops_status_sync_delayed">Checking every 60s · waiting for Twitch</string>
     <string name="drops_status_paused_rewind">Paused · Live rewind</string>
     <string name="drops_status_paused_user">Paused · Stream paused</string>
-    <string name="drops_status_paused_cap">Paused · %1$s limit (%2$s active)</string>
-    <string name="drops_status_paused_cap_other">active streams</string>
+    <string name="drops_status_paused_cap">Paused · %1$s active</string>
+    <string name="drops_status_paused_cap_other">other streams</string>
     <string name="drops_status_offline">Stream offline</string>
     <string name="drops_status_no_auth">Sign in required for Drops</string>
     <string name="drops_status_ping_failed">Connection error · retrying in %1$s</string>

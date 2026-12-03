@@ -119,11 +119,8 @@ class WatchCreditTracker(
 
     private val _lastHermesDropEventAtElapsedMs = MutableStateFlow<Long?>(null)
     val lastHermesDropEventAtElapsedMs: StateFlow<Long?> = _lastHermesDropEventAtElapsedMs.asStateFlow()
-    private val _multiviewWatchCreditMode = MutableStateFlow(
-        MultiviewWatchCreditMode.fromPrefValue(
-            applicationContext.prefs().getString(C.MULTIVIEW_WATCH_CREDIT_MODE, null),
-        ),
-    )
+    // Always keep 1st (Drops ★) + 2nd stream view counting active without a UI mode toggle.
+    private val _multiviewWatchCreditMode = MutableStateFlow(MultiviewWatchCreditMode.DROPS_AND_VIEWS)
     val multiviewWatchCreditMode: StateFlow<MultiviewWatchCreditMode> = _multiviewWatchCreditMode.asStateFlow()
     private val multiviewEligibilityListeners = CopyOnWriteArraySet<() -> Unit>()
 

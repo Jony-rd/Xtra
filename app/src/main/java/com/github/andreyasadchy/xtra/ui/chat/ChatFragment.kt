@@ -3695,11 +3695,10 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
             status.mode == WatchCreditStatusMode.PAUSED_CAP -> {
                 dotColor = 0xFF94A3B8.toInt()
                 pillRateSymbol = "⏸"
-                val capLabel = if (mvSummary?.mode == MultiviewWatchCreditMode.STRICT_DROPS) "1ch" else "2ch"
                 val pingingName = mvSummary?.dropsFocusChannelLogin
                     ?: mvSummary?.activePingingChannelLogins
                     ?: getString(R.string.drops_status_paused_cap_other)
-                proofMessage = getString(R.string.drops_status_paused_cap, capLabel, pingingName)
+                proofMessage = getString(R.string.drops_status_paused_cap, pingingName)
             }
             status.mode == WatchCreditStatusMode.MISSING_STREAM_ID -> {
                 dotColor = 0xFFFBBF24.toInt()
