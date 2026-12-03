@@ -357,13 +357,38 @@ class MultiviewPlaybackCoordinator(
 
     private fun isBackgroundDropsPriority(slot: MultiviewPlayerSlot): Boolean {
         val tracker = watchCreditTracker ?: return false
-        return tracker.focusedDropsChannelKey.value != null &&
-            tracker.isDropsPriorityChannel(slot.stream.channelId, slot.stream.channelLogin)
+        return tracker.isDropsPriorityChannel(slot.stream.channelId, slot.stream.channelLogin)
     }
+
+    private fun isBackgroundViewEligible(slot: MultiviewPlayerSlot): Boolean {
+        val tracker = watchCreditTracker ?: return false
+        if (tracker.multiviewWatchCreditMode.value != MultiviewWatchCreditMode.DROPS_AND_VIEWS) {
+            return false
+        }
+        val candidateKeys = slots.values.mapNotNullTo(linkedSetOf()) { candidate ->
+            if (!candidate.shouldPlay) return@mapNotNullTo null
+            if (candidate.status == MultiviewSlotStatus.OFFLINE ||
+                candidate.status == MultiviewSlotStatus.PLAYBACK_UNAVAILABLE
+            ) {
+                return@mapNotNullTo null
+            }
+            WatchCreditTracker.channelFocusKey(candidate.stream.channelId, candidate.stream.channelLogin)
+        }
+        return tracker.isMultiviewChannelCreditEligible(
+            channelId = slot.stream.channelId,
+            channelLogin = slot.stream.channelLogin,
+            candidateChannelKeys = candidateKeys.ifEmpty { null },
+        )
+    }
+
+    private fun shouldPlayInBackground(slot: MultiviewPlayerSlot): Boolean =
+        configuredVolume(slot) > 0f ||
+            isBackgroundDropsPriority(slot) ||
+            isBackgroundViewEligible(slot)
 
     private fun shouldPlayWhenReady(slot: MultiviewPlayerSlot): Boolean {
         return (slot.shouldPlay && foreground) ||
-            (slot.shouldPlay && backgroundPlayback && (configuredVolume(slot) > 0f || isBackgroundDropsPriority(slot)))
+            (slot.shouldPlay && backgroundPlayback && shouldPlayInBackground(slot))
     }
 
     fun onStart() {
@@ -378,6 +403,7 @@ class MultiviewPlaybackCoordinator(
         val staleAfterIdle = stoppedAt != null &&
             (SystemClock.elapsedRealtime() - stoppedAt) >= STALE_PLAYLIST_IDLE_MS
         slots.values.forEach { slot ->
+            slot.pausedForBackground = false
             ensureWatchCreditStarted(slot)
             ensureMetadataResolved(slot)
             restoreBackgroundVideo(slot)
@@ -431,24 +457,34 @@ class MultiviewPlaybackCoordinator(
         lastStoppedRealtimeMs = SystemClock.elapsedRealtime()
         val keepAudioInBackground = allowBackground && applicationContext.prefs()
             .getBoolean(C.SETTINGS_BACKGROUND_PLAYBACK, true)
+        if (keepAudioInBackground && !backgroundServicePrepared &&
+            slots.values.any { (it.shouldPlay || it.player.playWhenReady) && (configuredVolume(it) > 0f || isBackgroundDropsPriority(it)) }
+        ) {
+            backgroundServicePrepared = MultiviewBackgroundPlaybackService.start(applicationContext)
+        }
         val canPlayInBackground = keepAudioInBackground && backgroundServicePrepared
         backgroundPlayback = canPlayInBackground
-        slots.values.forEach { slot ->
+        val backgroundPlayBySlot = slots.values.associateWith { slot ->
             // onStop may be called once by the explicit external-player handoff
             // and again by Fragment lifecycle dispatch. Preserve the original
             // intent instead of turning a playing tile into a paused tile on
             // the second callback.
             slot.shouldPlay = slot.shouldPlay || slot.player.playWhenReady
+            val playInBackground = shouldPlayWhenReady(slot)
+            slot.pausedForBackground = !playInBackground
+            playInBackground
+        }
+        slots.values.forEach { slot ->
+            val playInBackground = backgroundPlayBySlot[slot] == true
             suppressBackgroundVideo(slot)
-            val shouldPlayInBackground = shouldPlayWhenReady(slot)
-            slot.player.playWhenReady = shouldPlayInBackground
-            if (!shouldPlayInBackground) {
+            slot.player.playWhenReady = playInBackground
+            if (!playInBackground) {
                 slot.bufferingUiJob?.cancel()
                 slot.bufferingUiJob = null
                 slot.bufferingWatchdogJob?.cancel()
                 slot.bufferingWatchdogJob = null
             }
-            updateViewingStats(slot, forceNotPlaying = !shouldPlayInBackground)
+            updateViewingStats(slot, forceNotPlaying = !playInBackground)
         }
         if (!canPlayInBackground) {
             backgroundServicePrepared = false
@@ -657,9 +693,8 @@ class MultiviewPlaybackCoordinator(
             setVideoChangeFrameRateStrategy(androidx.media3.common.C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
         }.build()
         val watchGeneration = nextWatchGeneration++
-        val staggerSlot = nextWatchCreditStaggerSlot++ % WATCH_CREDIT_STAGGER_SLOTS
-        val watchCreditInitialDelayMs =
-            WATCH_CREDIT_FIRST_BEAT_BASE_MS + staggerSlot * WATCH_CREDIT_FIRST_BEAT_STEP_MS
+        val staggerSlot = nextWatchCreditStaggerSlot++ % WATCH_CREDIT_INITIAL_DELAYS_MS.size
+        val watchCreditInitialDelayMs = WATCH_CREDIT_INITIAL_DELAYS_MS[staggerSlot]
         return MultiviewPlayerSlot(
             identity = identity,
             stream = stream,
@@ -1703,12 +1738,13 @@ class MultiviewPlaybackCoordinator(
             )
             updateWatchCreditInput(slot)
         }
+        maintainBackgroundPlaybackService()
     }
 
     private fun maintainBackgroundPlaybackService() {
         val shouldPrepare = lifecycleStarted &&
             applicationContext.prefs().getBoolean(C.SETTINGS_BACKGROUND_PLAYBACK, true) &&
-            slots.values.any { it.shouldPlay && configuredVolume(it) > 0f }
+            slots.values.any { it.shouldPlay && (configuredVolume(it) > 0f || isBackgroundDropsPriority(it)) }
         if (!shouldPrepare) {
             backgroundServicePrepared = false
             MultiviewBackgroundPlaybackService.stop(applicationContext)
@@ -1924,7 +1960,7 @@ class MultiviewPlaybackCoordinator(
         return current.session == session &&
             current.liveEligible &&
             current.dropsStreamLive == true &&
-            current.isPlaying
+            (current.isPlaying || current.isBuffering)
     }
 
     private fun ensureEligibilityListenerRegistered() {
@@ -1933,6 +1969,7 @@ class MultiviewPlaybackCoordinator(
         unregisterWatchCreditEligibilityListener = tracker.addMultiviewEligibilityListener {
             ensureScope().launch {
                 slots.values.forEach { updateWatchCreditInput(it) }
+                maintainBackgroundPlaybackService()
             }
         }
     }
@@ -1981,7 +2018,9 @@ class MultiviewPlaybackCoordinator(
                     "multiview watch heartbeat channel=${session.channelLogin} success=$success minutes=${minute.minutesLogged}",
                 )
             },
+            nextSecondsOffset = { (slot.watchCreditInitialDelayMs / 1_000L).toInt().coerceIn(0, 59) },
             initialDelayMillisOverride = slot.watchCreditInitialDelayMs,
+            countBuffering = true,
         ).start()
     }
 
@@ -2031,6 +2070,17 @@ class MultiviewPlaybackCoordinator(
         )
     }
 
+    private fun isSlotCreditCandidate(
+        slot: MultiviewPlayerSlot,
+        forceNotPlaying: Boolean = false,
+    ): Boolean =
+        !forceNotPlaying &&
+            !slot.pausedForBackground &&
+            slot.shouldPlay &&
+            slot.status != MultiviewSlotStatus.OFFLINE &&
+            slot.status != MultiviewSlotStatus.PLAYBACK_UNAVAILABLE &&
+            slot.player.playerError == null
+
     private fun isSlotBeingWatched(slot: MultiviewPlayerSlot, forceNotPlaying: Boolean = false): Boolean =
         !forceNotPlaying &&
             slot.hasMediaSource &&
@@ -2048,18 +2098,27 @@ class MultiviewPlaybackCoordinator(
         val streamId = slot.stream.id?.takeIf { it.isNotBlank() }
         val channelId = slot.stream.channelId?.takeIf { it.isNotBlank() }
         val channelLogin = slot.stream.channelLogin?.trim()?.takeIf { it.isNotBlank() }
-        val liveEligible = slot.hasMediaSource &&
+        val sessionActive = !forceNotPlaying &&
+            !slot.pausedForBackground &&
+            slot.shouldPlay &&
+            (
+                slot.hasMediaSource ||
+                    slot.status == MultiviewSlotStatus.LOADING ||
+                    slot.status == MultiviewSlotStatus.RECONNECTING
+                ) &&
             slot.status != MultiviewSlotStatus.OFFLINE &&
-            slot.status != MultiviewSlotStatus.PLAYBACK_UNAVAILABLE
+            slot.status != MultiviewSlotStatus.PLAYBACK_UNAVAILABLE &&
+            slot.player.playerError == null
         val dropsStreamLive = slot.status != MultiviewSlotStatus.OFFLINE
         val beingWatched = isSlotBeingWatched(slot, forceNotPlaying)
         val candidateKeys = slots.values.mapNotNullTo(linkedSetOf()) { candidate ->
             val forced = if (candidate === slot) forceNotPlaying else false
-            if (!isSlotBeingWatched(candidate, forced)) return@mapNotNullTo null
+            if (!isSlotCreditCandidate(candidate, forced)) return@mapNotNullTo null
             if (candidate.stream.id.isNullOrBlank()) return@mapNotNullTo null
             WatchCreditTracker.channelFocusKey(candidate.stream.channelId, candidate.stream.channelLogin)
         }
-        val creditEligible = if (userId != null && streamId != null && beingWatched) {
+        val creditCandidate = isSlotCreditCandidate(slot, forceNotPlaying)
+        val creditEligible = if (userId != null && streamId != null && creditCandidate) {
             watchCreditTracker?.isMultiviewChannelCreditEligible(
                 channelId = channelId,
                 channelLogin = channelLogin,
@@ -2079,12 +2138,14 @@ class MultiviewPlaybackCoordinator(
         } else {
             null
         }
+        val isPlayingNow = beingWatched && slot.player.playbackState == Player.STATE_READY
+        val isBufferingCreditNow = beingWatched && slot.player.playbackState == Player.STATE_BUFFERING
         val scheduleInput = WatchCreditScheduleInput(
             session = session,
-            liveEligible = liveEligible && creditEligible,
+            liveEligible = sessionActive && creditEligible,
             dropsStreamLive = dropsStreamLive,
-            isPlaying = beingWatched && creditEligible,
-            isBuffering = false,
+            isPlaying = isPlayingNow && creditEligible,
+            isBuffering = isBufferingCreditNow && creditEligible,
             game = slot.stream.gameName,
             gameId = slot.stream.gameId,
         )
@@ -2094,17 +2155,18 @@ class MultiviewPlaybackCoordinator(
         } else {
             watchCreditSnapshots.remove(slot.watchGeneration)
         }
+        val recoveringLive = sessionActive && !beingWatched
         val mode = when {
             userId == null -> WatchCreditStatusMode.NO_AUTH
             slot.status == MultiviewSlotStatus.OFFLINE || slot.status == MultiviewSlotStatus.PLAYBACK_UNAVAILABLE ->
                 WatchCreditStatusMode.OFFLINE
-            !beingWatched -> WatchCreditStatusMode.PAUSED_USER
+            !creditCandidate || (!beingWatched && !recoveringLive) -> WatchCreditStatusMode.PAUSED_USER
             streamId == null -> WatchCreditStatusMode.MISSING_STREAM_ID
             !creditEligible -> WatchCreditStatusMode.PAUSED_CAP
             else -> WatchCreditStatusMode.COUNTING
         }
         val prevMode = slot.lastWatchCreditMode
-        val isBufferingNow = slot.player.playbackState == Player.STATE_BUFFERING
+        val isBufferingNow = slot.player.playbackState == Player.STATE_BUFFERING || recoveringLive
         val isAudioOnly = slot.target?.isAudioOnly == true || slot.videoDisabledForBackground
         val isMuted = configuredVolume(slot) <= 0.01f
         slot.lastWatchCreditMode = mode
@@ -2244,6 +2306,7 @@ class MultiviewPlaybackCoordinator(
         var manualRetry: Boolean = false
         var recoveringBehindLiveWindow: Boolean = false
         var shouldPlay: Boolean = true
+        var pausedForBackground: Boolean = false
         var hasMediaSource: Boolean = false
         var status: MultiviewSlotStatus = MultiviewSlotStatus.LOADING
         var target: MultiviewQualityTarget? = null
@@ -2325,11 +2388,9 @@ class MultiviewPlaybackCoordinator(
         private const val PLAYLIST_LOAD_TIMEOUT_MS = 10_000L
         private const val STALE_PLAYLIST_IDLE_MS = 5 * 60_000L
         private const val LIVE_STATUS_CHECK_TIMEOUT_MS = 4_000L
-        // The first beacon must represent a full minute of watching, like the
-        // official player; the stagger only spreads tiles a few seconds apart.
-        private const val WATCH_CREDIT_FIRST_BEAT_BASE_MS = 60_000L
-        private const val WATCH_CREDIT_FIRST_BEAT_STEP_MS = 1_000L
-        private const val WATCH_CREDIT_STAGGER_SLOTS = 4
+        // First beat at 15s ensures 60 pings complete within ~59.25 real minutes;
+        // 30s separation avoids identical-second heartbeats on 1st and 2nd streams.
+        private val WATCH_CREDIT_INITIAL_DELAYS_MS = longArrayOf(15_000L, 45_000L, 25_000L, 55_000L)
         private const val NETWORK_RETRY_DELAY_MS = 15_000L
         private const val PRIMARY_RESTORE_INTERVAL_MS = 10_000L
         private const val FRAME_RATE_TOLERANCE = 0.5f

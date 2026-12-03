@@ -102,9 +102,15 @@ class HermesWebSocket(
         pongTimer?.cancel()
         job?.cancel()
         webSocket?.disconnect()
+        if (listenForDrops) {
+            listener.onDropsSubscriptionStateChanged(false)
+        }
     }
 
     private suspend fun subscribe() = withContext(Dispatchers.IO) {
+        if (listenForDrops) {
+            listener.onDropsSubscriptionStateChanged(false)
+        }
         authenticationAccepted = false
         subscriptionResponseTopics.clear()
         acknowledgedPrivateTopics.clear()
@@ -272,6 +278,9 @@ class HermesWebSocket(
             topic?.takeIf {
                 it.startsWith("community-points-user") || it.startsWith("user-drop-events")
             }?.let(acknowledgedPrivateTopics::add)
+            if (topic?.startsWith("user-drop-events") == true) {
+                listener.onDropsSubscriptionStateChanged(true)
+            }
             Log.d(
                 WatchCreditTelemetry.LOG_TAG,
                 "Hermes subscription accepted topic=${topic ?: "unknown"}",
@@ -332,6 +341,7 @@ class HermesWebSocket(
         suspend fun onPointsSpent(message: JSONObject) {}
         suspend fun onClaimAvailable(message: JSONObject? = null) {}
         suspend fun onDropMessage(message: JSONObject) {}
+        suspend fun onDropsSubscriptionStateChanged(active: Boolean) {}
         suspend fun onRaidUpdate(message: JSONObject, openStream: Boolean) {}
         suspend fun onPollUpdate(message: JSONObject) {}
         suspend fun onPredictionUpdate(message: JSONObject) {}
@@ -554,6 +564,9 @@ class HermesWebSocket(
                 )
             }
             Log.w(WatchCreditTelemetry.LOG_TAG, "Hermes disconnected message=$message")
+            if (listenForDrops) {
+                listener.onDropsSubscriptionStateChanged(false)
+            }
             listener.onDisconnect(message, fullMsg)
         }
     }

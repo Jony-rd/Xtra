@@ -7,6 +7,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.URLDecoder
@@ -151,6 +152,31 @@ class WatchCreditTelemetryTest {
                 """<script src="https:\/\/static.twitchcdn.net\/config\/settings.escaped-name.js"></script>""",
             ),
         )
+    }
+
+    @Test
+    fun minuteWatchedPayloadIncludesTrimmedDeviceIdWhenProvided() {
+        val payload = WatchCreditTelemetry.buildMinuteWatchedPayload(
+            WatchCreditSession(
+                broadcastId = "broadcast-3",
+                channelId = "channel-3",
+                channelLogin = "channel3",
+                userId = "user-1",
+            ),
+            minutesLogged = 1,
+            secondsOffset = 15,
+            clientTimeMillis = 1_704_116_262_123L,
+            deviceId = "  dev123abc  ",
+        )
+        val properties = (Json.parseToJsonElement(payload) as JsonArray).single().jsonObject["properties"]!!.jsonObject
+        assertEquals("dev123abc", properties["device_id"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun extractCookieValueReadsUniqueIdFromCookieHeader() {
+        val header = "twilight-user={}; unique_id=abc123def456; server_session_id=xyz"
+        assertEquals("abc123def456", WatchCreditTelemetry.extractCookieValue(header, "unique_id"))
+        assertNull(WatchCreditTelemetry.extractCookieValue(header, "missing"))
     }
 
     @Test

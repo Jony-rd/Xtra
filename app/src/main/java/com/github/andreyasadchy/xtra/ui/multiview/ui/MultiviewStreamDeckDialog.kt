@@ -1370,7 +1370,7 @@ object MultiviewStreamDeckDialog {
             val priorityStream = streams.firstOrNull { ui.viewModel.isDropsPriorityChannel(it) }
             val priorityTag = priorityStream?.let { "★${ui.displayName(it)}" } ?: "★OFF"
             val capTag = if (mode == MultiviewWatchCreditMode.STRICT_DROPS) "1CH MAX" else "2CH CAP"
-            watchSummaryLabel.text = "$capTag · $pingingCount/${streams.size} PING · $priorityTag"
+            watchSummaryLabel.text = "$capTag · $pingingCount/${streams.size} VIEWS · $priorityTag"
 
             val strictSelected = mode == MultiviewWatchCreditMode.STRICT_DROPS
             strictBtn.background = ui.deckRipple(

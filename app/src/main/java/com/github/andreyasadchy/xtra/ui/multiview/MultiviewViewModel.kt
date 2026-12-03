@@ -88,6 +88,19 @@ class MultiviewViewModel(
                 session.channelLogin,
             ) ?: true
             val hasExplicitPriority = watchCreditTracker?.focusedDropsChannelKey?.value != null
+            val firstActiveStream = state.value.streams.firstOrNull()?.let { first ->
+                WatchCreditTracker.matchesChannel(
+                    first.channelId,
+                    first.channelLogin,
+                    session.channelId,
+                    session.channelLogin,
+                )
+            } ?: false
+            val (hidden, muted) = WatchCreditTracker.multiviewPayloadFlags(
+                isDropsPriority = isDropsPriority,
+                hasDropsFocus = hasExplicitPriority,
+                isFirstActiveStream = firstActiveStream,
+            )
             val sendResult = playerRepository.sendMinuteWatchedDetailed(
                 networkLibrary = networkLibrary,
                 userId = session.userId,
@@ -100,8 +113,9 @@ class MultiviewViewModel(
                 secondsOffset = secondsOffset,
                 game = game,
                 gameId = gameId,
-                hidden = false,
-                muted = hasExplicitPriority && !isDropsPriority,
+                hidden = hidden,
+                muted = muted,
+                deviceId = TwitchApiHelper.resolveWatchDeviceId(applicationContext),
             )
             watchCreditTracker?.recordMultiviewHeartbeat(
                 channelId = session.channelId,
@@ -513,6 +527,14 @@ class MultiviewViewModel(
         bypassHttpProxy: Boolean = false,
     ): String {
         val preferences = applicationContext.prefs()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                playerRepository.warmUpWatchCredit(
+                    networkLibrary = preferences.getString(C.NETWORK_LIBRARY, C.OKHTTP),
+                    channelLogin = channelLogin,
+                )
+            }
+        }
         return playerRepository.loadStreamPlaylistUrl(
             context = applicationContext,
             networkLibrary = preferences.getString(C.NETWORK_LIBRARY, C.OKHTTP),

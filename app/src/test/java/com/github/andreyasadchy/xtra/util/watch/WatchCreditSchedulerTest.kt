@@ -147,6 +147,45 @@ class WatchCreditSchedulerTest {
         assertEquals(WatchCreditMinute(2, 42), clock.takeMinuteIfDue(63_000L))
     }
 
+    @Test
+    fun sixtyMinutesCompleteInsideSixtyRealMinutesWithFifteenSecondFirstBeat() {
+        val clock = WatchCreditClock(
+            nextSecondsOffset = { 15 },
+            repeatIntervalMillis = 60_000L,
+            initialDelayMillisOverride = WatchCreditTracker.FIRST_BEAT_DELAY_MS,
+        )
+        val session = session()
+        clock.update(input(session), nowElapsedMillis = 0L)
+        assertEquals(WatchCreditMinute(1, 15), clock.takeMinuteIfDue(15_000L))
+        var elapsed = 15_000L
+        repeat(59) {
+            elapsed += 60_000L
+            clock.takeMinuteIfDue(elapsed)
+        }
+        assertEquals(60, clock.minutesLogged)
+        assertTrue(elapsed < 60 * 60_000L)
+    }
+
+    @Test
+    fun briefRecoveryPauseWhileSessionStaysLivePreservesAccumulatedSeconds() {
+        val clock = WatchCreditClock(
+            nextSecondsOffset = { 15 },
+            repeatIntervalMillis = 60_000L,
+            initialDelayMillisOverride = 15_000L,
+            countBuffering = true,
+        )
+        val session = session()
+        clock.update(input(session), nowElapsedMillis = 0L)
+        assertEquals(WatchCreditMinute(1, 15), clock.takeMinuteIfDue(15_000L))
+
+        // Watch for 40s, then recover cleanly while keeping liveEligible = true.
+        clock.update(input(session, isPlaying = false, isBuffering = false), nowElapsedMillis = 55_000L)
+        assertNull(clock.remainingActiveMillis(55_000L))
+        clock.update(input(session, isPlaying = false, isBuffering = true), nowElapsedMillis = 58_000L)
+        assertEquals(20_000L, clock.remainingActiveMillis(58_000L))
+        assertEquals(WatchCreditMinute(2, 15), clock.takeMinuteIfDue(78_000L))
+    }
+
     private fun session(playbackSessionId: Long = 100L) = WatchCreditSession(
         broadcastId = "broadcast-1",
         channelId = "channel-1",

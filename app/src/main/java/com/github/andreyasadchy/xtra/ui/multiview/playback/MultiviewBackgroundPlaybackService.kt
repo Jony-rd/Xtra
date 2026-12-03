@@ -7,8 +7,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -17,8 +19,12 @@ import com.github.andreyasadchy.xtra.ui.main.MainActivity
 
 /** Keeps the multiview process alive while its video surfaces are detached in the background. */
 class MultiviewBackgroundPlaybackService : Service() {
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var wifiWakeLock: WifiManager.WifiLock? = null
+
     override fun onCreate() {
         super.onCreate()
+        acquireBackgroundLocks()
         ensureNotificationChannel(this)
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_multiview)
@@ -64,7 +70,53 @@ class MultiviewBackgroundPlaybackService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onDestroy() {
+        releaseBackgroundLocks()
+        super.onDestroy()
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun acquireBackgroundLocks() {
+        runCatching {
+            val powerManager = getSystemService(PowerManager::class.java)
+            cpuWakeLock = powerManager?.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "Xtra:MultiviewBackgroundCpu",
+            )?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.onFailure { error ->
+            Log.w(TAG, "Unable to acquire CPU wake lock", error)
+        }
+        runCatching {
+            val wifiManager = applicationContext.getSystemService(WifiManager::class.java)
+            @Suppress("DEPRECATION")
+            val wifiMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiWakeLock = wifiManager?.createWifiLock(wifiMode, "Xtra:MultiviewBackgroundWifi")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.onFailure { error ->
+            Log.w(TAG, "Unable to acquire Wi-Fi lock", error)
+        }
+    }
+
+    private fun releaseBackgroundLocks() {
+        runCatching {
+            if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
+        }
+        cpuWakeLock = null
+        runCatching {
+            if (wifiWakeLock?.isHeld == true) wifiWakeLock?.release()
+        }
+        wifiWakeLock = null
+    }
 
     companion object {
         private const val CHANNEL_ID = "multiview_background_playback"

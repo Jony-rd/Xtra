@@ -1017,6 +1017,26 @@ class PlayerRepository(
         val errorReason: String? = null,
     )
 
+    suspend fun warmUpWatchCredit(
+        networkLibrary: String?,
+        channelLogin: String?,
+    ) = withContext(Dispatchers.IO) {
+        val login = channelLogin?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return@withContext
+        watchCreditMutex.withLock {
+            val now = SystemClock.elapsedRealtime()
+            val validCachedUrl = cachedSpadeUrl?.takeIf {
+                (now - cachedSpadeUrlElapsedMs) < SPADE_CACHE_TTL_MS
+            }
+            if (validCachedUrl != null) return@withLock
+            val discovered = discoverSpadeUrl(networkLibrary, login)
+            if (!discovered.isNullOrBlank()) {
+                cachedSpadeUrl = discovered
+                cachedSpadeUrlElapsedMs = SystemClock.elapsedRealtime()
+                Log.d(WatchCreditTelemetry.LOG_TAG, "Spade URL pre-warmed and cached host=${urlHost(discovered)}")
+            }
+        }
+    }
+
     suspend fun sendMinuteWatched(
         networkLibrary: String?,
         userId: String?,
@@ -1031,6 +1051,7 @@ class PlayerRepository(
         gameId: String? = null,
         hidden: Boolean = false,
         muted: Boolean = false,
+        deviceId: String? = null,
     ): Boolean = sendMinuteWatchedDetailed(
         networkLibrary = networkLibrary,
         userId = userId,
@@ -1045,6 +1066,7 @@ class PlayerRepository(
         gameId = gameId,
         hidden = hidden,
         muted = muted,
+        deviceId = deviceId,
     ).success
 
     suspend fun sendMinuteWatchedDetailed(
@@ -1061,6 +1083,7 @@ class PlayerRepository(
         gameId: String? = null,
         hidden: Boolean = false,
         muted: Boolean = false,
+        deviceId: String? = null,
     ): WatchCreditSendResult = withContext(Dispatchers.IO) {
         val logger = diagnosticsLogger
         val token = if (logger?.isEnabled == true) {
@@ -1174,6 +1197,7 @@ class PlayerRepository(
                     gameId = gameId,
                     hidden = hidden,
                     muted = muted,
+                    deviceId = deviceId,
                 )
                 val spadeRequest = WatchCreditTelemetry.encodeSpadeDataForm(body)
 

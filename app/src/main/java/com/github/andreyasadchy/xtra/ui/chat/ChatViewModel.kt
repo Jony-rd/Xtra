@@ -265,6 +265,47 @@ internal fun personalSevenTvEmotesForPicker(
     )
 }
 
+internal fun trackDropsUiProgress(
+    previous: DropsUiState,
+    updated: DropsUiState,
+    nowElapsedMs: Long = SystemClock.elapsedRealtime(),
+): DropsUiState {
+    val prevDrop = previous.mostRelevantDrop
+    val nextDrop = updated.mostRelevantDrop
+    if (nextDrop == null) {
+        return updated.copy(
+            lastDropAdvanceAtElapsedMs = null,
+            pingsSinceDropAdvance = 0,
+        )
+    }
+    val dropAdvanced = prevDrop != null &&
+        prevDrop.id == nextDrop.id &&
+        nextDrop.currentMinutesWatched > prevDrop.currentMinutesWatched
+    val dropChanged = prevDrop?.id != nextDrop.id
+    if (dropChanged || dropAdvanced) {
+        return updated.copy(
+            lastDropAdvanceAtElapsedMs = nowElapsedMs,
+            pingsSinceDropAdvance = 0,
+        )
+    }
+    val prevPingAt = previous.watchStatus?.lastSuccessAtElapsedMs
+    val newPingAt = updated.watchStatus?.lastSuccessAtElapsedMs
+    val pingAdvancedOnPriority = updated.watchStatus?.isDropsPriority != false &&
+        newPingAt != null &&
+        newPingAt != prevPingAt
+    return if (pingAdvancedOnPriority) {
+        updated.copy(
+            lastDropAdvanceAtElapsedMs = previous.lastDropAdvanceAtElapsedMs ?: nowElapsedMs,
+            pingsSinceDropAdvance = previous.pingsSinceDropAdvance + 1,
+        )
+    } else {
+        updated.copy(
+            lastDropAdvanceAtElapsedMs = previous.lastDropAdvanceAtElapsedMs ?: nowElapsedMs,
+            pingsSinceDropAdvance = previous.pingsSinceDropAdvance,
+        )
+    }
+}
+
 data class MultiviewDropPeerSummary(
     val totalStreams: Int = 0,
     val countingStreams: Int = 0,
@@ -284,6 +325,9 @@ data class DropsUiState(
     val twitchSession: TwitchDropSessionSnapshot? = null,
     val lastHermesProgressAtElapsedMs: Long? = null,
     val lastWatchCreditSentAtElapsedMs: Long? = null,
+    val hermesLiveSyncConnected: Boolean = false,
+    val lastDropAdvanceAtElapsedMs: Long? = null,
+    val pingsSinceDropAdvance: Int = 0,
     val totalWatchDrops: Int = 0,
     val claimedWatchDrops: Int = 0,
     val allChannelDropsClaimed: Boolean = false,
@@ -749,6 +793,7 @@ class ChatViewModel(
     private var dropsJob: Job? = null
     private var dropsWatchObserverJob: Job? = null
     private val dropsWakeEvents = Channel<Unit>(Channel.CONFLATED)
+    private val _hermesDropsConnected = MutableStateFlow(false)
     private var eventSub: EventSubWebSocket? = null
     private var hermesWebSocket: HermesWebSocket? = null
     private var pubSubJob: Job? = null
@@ -4794,9 +4839,25 @@ class ChatViewModel(
         } else {
             null
         }
-        val activeLogins = mvStatuses
-            .filter { it.mode == WatchCreditStatusMode.COUNTING || it.mode == WatchCreditStatusMode.STARTING }
-            .mapNotNull { it.channelLogin?.takeIf(String::isNotBlank) }
+        val activeStatuses = mvStatuses.filter {
+            it.mode == WatchCreditStatusMode.COUNTING || it.mode == WatchCreditStatusMode.STARTING
+        }
+        val orderedActiveStreams = buildList {
+            if (priorityStream != null) add(priorityStream)
+            mvStreams.forEach { if (it !== priorityStream) add(it) }
+        }
+        val activeLogins = orderedActiveStreams
+            .filter { stream ->
+                activeStatuses.any {
+                    WatchCreditTracker.matchesChannel(
+                        it.channelId,
+                        it.channelLogin,
+                        stream.channelId,
+                        stream.channelLogin,
+                    )
+                }
+            }
+            .mapNotNull { it.channelLogin?.takeIf(String::isNotBlank) ?: it.channelName?.takeIf(String::isNotBlank) }
             .distinct()
             .joinToString(", ")
             .takeIf(String::isNotBlank)
@@ -4829,8 +4890,8 @@ class ChatViewModel(
                 tracker.activeMultiviewStreams,
                 tracker.focusedDropsChannelKey.combine(tracker.multiviewWatchCreditMode) { k, m -> k to m },
                 tracker.twitchDropSession,
-                tracker.lastHermesDropEventAtElapsedMs,
-            ) { statuses, mvStreams, (focusedKey, mvMode), session, hermesAt ->
+                tracker.lastHermesDropEventAtElapsedMs.combine(_hermesDropsConnected) { hAt, hConn -> hAt to hConn },
+            ) { statuses, mvStreams, (focusedKey, mvMode), session, (hermesAt, hermesConnected) ->
                 if (activeChannelId != expectedChannelId ||
                     activeChannelLogin != expectedChannelLogin ||
                     predictionSessionToken != expectedSessionToken
@@ -4859,19 +4920,26 @@ class ChatViewModel(
                     // so progress updates even if Hermes events are delayed or missed.
                     dropsWakeEvents.trySend(Unit)
                 }
-                _dropsUiState.update { state ->
+                updateDropsUiStateWithTracking { state ->
                     state.copy(
                         watchStatus = channelStatus,
                         twitchSession = session,
                         lastHermesProgressAtElapsedMs = hermesAt,
                         lastWatchCreditSentAtElapsedMs = channelStatus?.lastSuccessAtElapsedMs
                             ?: state.lastWatchCreditSentAtElapsedMs,
+                        hermesLiveSyncConnected = hermesConnected,
                         multiviewSummary = mvSummary,
                         channelId = expectedChannelId,
                         channelLogin = expectedChannelLogin,
                     )
                 }
             }.collect()
+        }
+    }
+
+    private fun updateDropsUiStateWithTracking(transform: (DropsUiState) -> DropsUiState) {
+        _dropsUiState.update { previous ->
+            trackDropsUiProgress(previous, transform(previous))
         }
     }
 
@@ -4910,6 +4978,7 @@ class ChatViewModel(
             watchStatus = watchCreditTracker()?.statusForChannel(expectedChannelId, expectedChannelLogin),
             twitchSession = watchCreditTracker()?.twitchDropSession?.value,
             lastHermesProgressAtElapsedMs = watchCreditTracker()?.lastHermesDropEventAtElapsedMs?.value,
+            hermesLiveSyncConnected = _hermesDropsConnected.value,
         )
         startDropsWatchObserver(expectedChannelId, expectedChannelLogin, expectedSessionToken)
 
@@ -5138,7 +5207,7 @@ class ChatViewModel(
                         }
                     }
                     val statusSnap = tracker?.statusForChannel(expectedChannelId, expectedChannelLogin)
-                    _dropsUiState.update { currentState ->
+                    updateDropsUiStateWithTracking { currentState ->
                         if (applicationContext.tokenPrefs().getString(C.USER_ID, null) != expectedAccountId) {
                             DropsUiState()
                         } else {
@@ -5415,6 +5484,7 @@ class ChatViewModel(
         pendingWatchStreakRequests.clear()
         dropsJob?.cancel()
         dropsJob = null
+        _hermesDropsConnected.value = false
         _dropsUiState.value = DropsUiState()
         resetChannelPointsBalance()
         watchStreak.value = null
@@ -6751,6 +6821,12 @@ class ChatViewModel(
             }
         }
 
+        override suspend fun onDropsSubscriptionStateChanged(active: Boolean) {
+            if (isActiveWatchCreditSession()) {
+                _hermesDropsConnected.value = active
+            }
+        }
+
         override suspend fun onDropMessage(message: JSONObject) {
             if (!isActiveWatchCreditSession()) {
                 Log.d(WatchCreditTelemetry.LOG_TAG, "Hermes Drops event ignored for inactive watch session")
@@ -6818,7 +6894,7 @@ class ChatViewModel(
             if (!isActiveWatchCreditSession() || !dropsStreamLive) return
             if (!changed) {
                 if (previous?.sessionOnly == true) {
-                    _dropsUiState.update { state ->
+                    updateDropsUiStateWithTracking { state ->
                         state.copy(
                             drops = state.drops.map { drop ->
                                 if (drop.sessionOnly && drop.id == update.dropId) {
@@ -6853,7 +6929,7 @@ class ChatViewModel(
 
             val required = update.requiredMinutesWatched ?: previous?.requiredMinutesWatched
             val isComplete = required != null && update.currentMinutesWatched >= required
-            _dropsUiState.update { state ->
+            updateDropsUiStateWithTracking { state ->
                 state.copy(
                     drops = state.drops.map { drop ->
                         if (drop.id != update.dropId) {
@@ -6952,7 +7028,7 @@ class ChatViewModel(
                     }
                 }
                 if (isActiveWatchCreditSession()) {
-                    _dropsUiState.update { currentState ->
+                    updateDropsUiStateWithTracking { currentState ->
                         if (!isActiveWatchCreditSession()) {
                             DropsUiState()
                         } else if (dropsSessionGeneration.get() != expectedGeneration) {

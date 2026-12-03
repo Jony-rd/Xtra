@@ -13,6 +13,7 @@ import com.github.andreyasadchy.xtra.XtraApp
 import com.github.andreyasadchy.xtra.repository.auth.AuthSessionStore
 import com.github.andreyasadchy.xtra.repository.auth.GeckoGqlIdentity
 import com.github.andreyasadchy.xtra.repository.recommendationAuthFor
+import com.github.andreyasadchy.xtra.util.watch.WatchCreditTelemetry
 import java.math.RoundingMode
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
@@ -461,7 +462,7 @@ object TwitchApiHelper {
         }
     }
 
-    private fun liveWebCookieHeader(context: Context, url: String): String? =
+    internal fun liveWebCookieHeader(context: Context, url: String): String? =
         runCatching {
             (context.applicationContext as? XtraApp)
                 ?.xtraModule
@@ -485,6 +486,41 @@ object TwitchApiHelper {
     }
 
     private const val SESSION_VALIDATION_INTERVAL_MILLIS = 60 * 60 * 1_000L
+    private const val WATCH_CREDIT_DEVICE_ID_PREF = "watch_credit_device_id"
+    private const val DEVICE_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+    fun resolveWatchDeviceId(context: Context): String {
+        val tokenPrefs = context.tokenPrefs()
+        val geckoDeviceId = tokenPrefs.getString(C.GECKO_GQL_X_DEVICE_ID, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && it != C.DEFAULT_TOKEN_X_DEVICE_ID }
+        if (geckoDeviceId != null) return geckoDeviceId
+
+        val cookieDeviceId = WatchCreditTelemetry.extractCookieValue(
+            liveWebCookieHeader(context, WatchCreditTelemetry.WEB_ORIGIN),
+            "unique_id",
+        )?.takeIf { it != C.DEFAULT_TOKEN_X_DEVICE_ID }
+        if (cookieDeviceId != null) return cookieDeviceId
+
+        val prefDeviceId = context.prefs().getString(C.TOKEN_X_DEVICE_ID, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && it != C.DEFAULT_TOKEN_X_DEVICE_ID }
+        if (prefDeviceId != null) return prefDeviceId
+
+        val saved = tokenPrefs.getString(WATCH_CREDIT_DEVICE_ID_PREF, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (saved != null) return saved
+
+        val random = java.security.SecureRandom()
+        val generated = buildString(16) {
+            repeat(16) {
+                append(DEVICE_ID_ALPHABET[random.nextInt(DEVICE_ID_ALPHABET.length)])
+            }
+        }
+        tokenPrefs.edit().putString(WATCH_CREDIT_DEVICE_ID_PREF, generated).apply()
+        return generated
+    }
 
     fun getVideoUrlsFromPreview(url: String, type: String?, list: List<String>?): Map<String, String> {
         val qualityList = list ?: listOf("chunked", "1080p60", "1080p30", "720p60", "720p30", "480p30", "360p30", "160p30", "144p30", "high", "medium", "low", "mobile", "audio_only")

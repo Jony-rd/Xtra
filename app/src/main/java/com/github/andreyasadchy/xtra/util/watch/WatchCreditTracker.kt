@@ -165,6 +165,7 @@ class WatchCreditTracker(
         singleSchedulerJob = WatchCreditScheduler(
             scope = appScope,
             input = singleScheduleInput,
+            nextSecondsOffset = { (FIRST_BEAT_DELAY_MS / 1_000L).toInt().coerceIn(0, 59) },
             initialDelayMillisOverride = FIRST_BEAT_DELAY_MS,
             countBuffering = true,
             onNextBeatScheduled = { nextBeatMs ->
@@ -243,6 +244,16 @@ class WatchCreditTracker(
         }
         val multiviewOwnsChannel = multiviewStreamForChannel(channelId, channelLogin) != null
 
+        if (isLiveContent && !singleStreamOffline && !channelLogin.isNullOrBlank() && channelChanged) {
+            appScope.launch(Dispatchers.IO) {
+                runCatching {
+                    playerRepository.warmUpWatchCredit(
+                        networkLibrary = applicationContext.prefs().getString(C.NETWORK_LIBRARY, C.OKHTTP),
+                        channelLogin = channelLogin,
+                    )
+                }
+            }
+        }
         if (isLiveContent && !singleStreamOffline && activeStreamId == null &&
             (!channelId.isNullOrBlank() || !channelLogin.isNullOrBlank())
         ) {
@@ -400,6 +411,7 @@ class WatchCreditTracker(
             gameId = gameId,
             hidden = false,
             muted = false,
+            deviceId = TwitchApiHelper.resolveWatchDeviceId(applicationContext),
         )
 
         if (sendResult.errorReason == "cancelled") return
@@ -782,11 +794,20 @@ class WatchCreditTracker(
         }
 
     companion object {
-        const val FIRST_BEAT_DELAY_MS = 60_000L
+        const val FIRST_BEAT_DELAY_MS = 15_000L
         const val MINUTE_INTERVAL_MS = 60_000L
 
         fun channelFocusKey(channelId: String?, channelLogin: String?): String? =
             focusKey(channelId, channelLogin)
+
+        internal fun multiviewPayloadFlags(
+            isDropsPriority: Boolean,
+            hasDropsFocus: Boolean,
+            isFirstActiveStream: Boolean,
+        ): Pair<Boolean, Boolean> {
+            val primaryForeground = if (hasDropsFocus) isDropsPriority else isFirstActiveStream
+            return (!primaryForeground) to (!primaryForeground)
+        }
 
         internal fun selectEligibleMultiviewKeys(
             streams: List<Stream>,

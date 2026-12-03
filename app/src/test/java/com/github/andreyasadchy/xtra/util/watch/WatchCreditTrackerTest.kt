@@ -56,4 +56,40 @@ class WatchCreditTrackerTest {
         )
         assertEquals(setOf("id:1"), eligible)
     }
+
+    @Test
+    fun multiviewPayloadFlagsKeepDropsPriorityVisibleAndSecondaryPeerHidden() {
+        assertEquals(
+            false to false,
+            WatchCreditTracker.multiviewPayloadFlags(
+                isDropsPriority = true,
+                hasDropsFocus = true,
+                isFirstActiveStream = false,
+            ),
+        )
+        assertEquals(
+            true to true,
+            WatchCreditTracker.multiviewPayloadFlags(
+                isDropsPriority = false,
+                hasDropsFocus = true,
+                isFirstActiveStream = true,
+            ),
+        )
+        assertEquals(
+            false to false,
+            WatchCreditTracker.multiviewPayloadFlags(
+                isDropsPriority = false,
+                hasDropsFocus = false,
+                isFirstActiveStream = true,
+            ),
+        )
+        assertEquals(
+            true to true,
+            WatchCreditTracker.multiviewPayloadFlags(
+                isDropsPriority = false,
+                hasDropsFocus = false,
+                isFirstActiveStream = false,
+            ),
+        )
+    }
 }

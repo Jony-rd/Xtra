@@ -49,6 +49,7 @@ object WatchCreditTelemetry {
         gameId: String? = null,
         hidden: Boolean = false,
         muted: Boolean = false,
+        deviceId: String? = null,
     ): String {
         require(minutesLogged > 0) { "minutesLogged must be positive" }
         require(secondsOffset in 0..59) { "secondsOffset must be in 0..59" }
@@ -60,6 +61,9 @@ object WatchCreditTelemetry {
                     put("channel_id", session.channelId)
                     put("channel", session.channelLogin)
                     put("client_time", formatClientTime(clientTimeMillis))
+                    deviceId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                        put("device_id", it)
+                    }
                     // Twitch's current minute-watched payload includes both category
                     // fields, even when the player has not received category metadata yet.
                     put("game", game.orEmpty())
@@ -97,6 +101,22 @@ object WatchCreditTelemetry {
     fun encodeSpadeDataForm(payloadJson: String): String {
         val base64 = Base64.getEncoder().encodeToString(payloadJson.toByteArray(StandardCharsets.UTF_8))
         return "data=" + URLEncoder.encode(base64, StandardCharsets.UTF_8.name())
+    }
+
+    fun extractCookieValue(cookieHeader: String?, name: String): String? {
+        if (cookieHeader.isNullOrBlank() || name.isBlank()) return null
+        return cookieHeader
+            .split(';')
+            .asSequence()
+            .map { it.trim() }
+            .mapNotNull { part ->
+                val idx = part.indexOf('=')
+                if (idx <= 0) return@mapNotNull null
+                val key = part.substring(0, idx).trim()
+                val value = part.substring(idx + 1).trim().trim('"')
+                if (key == name && value.isNotEmpty()) value else null
+            }
+            .firstOrNull()
     }
 
     fun isSuccessfulStatus(statusCode: Int): Boolean = statusCode in 200..299

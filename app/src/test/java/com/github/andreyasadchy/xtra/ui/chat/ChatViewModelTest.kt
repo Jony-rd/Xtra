@@ -2,6 +2,8 @@ package com.github.andreyasadchy.xtra.ui.chat
 
 import com.github.andreyasadchy.xtra.model.chat.ChatMessage
 import com.github.andreyasadchy.xtra.model.ui.ChannelPointReward
+import com.github.andreyasadchy.xtra.model.ui.TwitchDrop
+import com.github.andreyasadchy.xtra.util.watch.ChannelWatchCreditStatus
 import com.github.andreyasadchy.xtra.repository.parseSTVEntitledEmoteSetIds
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatMessage as V2ChatMessage
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatMessageId
@@ -144,6 +146,44 @@ class ChatViewModelTest {
         ).toString()
 
         assertEquals(listOf("personal-set", "special-set"), parseSTVEntitledEmoteSetIds(response))
+    }
+
+    @Test
+    fun trackDropsUiProgressResetsOnAdvanceOrDropChangeAndCountsStalledPings() {
+        val drop = TwitchDrop(
+            id = "drop-1",
+            campaignId = "camp-1",
+            campaignName = "Campaign",
+            gameName = "Game",
+            name = "Reward",
+            rewardName = "Reward",
+            imageUrl = null,
+            currentMinutesWatched = 49,
+            requiredMinutesWatched = 60,
+            isClaimed = false,
+        )
+        val s0 = DropsUiState(drops = listOf(drop), lastDropAdvanceAtElapsedMs = 1_000L, pingsSinceDropAdvance = 0)
+        val s1 = trackDropsUiProgress(
+            previous = s0,
+            updated = s0.copy(watchStatus = ChannelWatchCreditStatus(lastSuccessAtElapsedMs = 10_000L)),
+            nowElapsedMs = 10_000L,
+        )
+        assertEquals(1, s1.pingsSinceDropAdvance)
+
+        val s2 = trackDropsUiProgress(
+            previous = s1,
+            updated = s1.copy(watchStatus = ChannelWatchCreditStatus(lastSuccessAtElapsedMs = 70_000L)),
+            nowElapsedMs = 70_000L,
+        )
+        assertEquals(2, s2.pingsSinceDropAdvance)
+
+        val s3 = trackDropsUiProgress(
+            previous = s2,
+            updated = s2.copy(drops = listOf(drop.copy(currentMinutesWatched = 50))),
+            nowElapsedMs = 75_000L,
+        )
+        assertEquals(0, s3.pingsSinceDropAdvance)
+        assertEquals(75_000L, s3.lastDropAdvanceAtElapsedMs)
     }
 
     private fun v2Message(id: String, user: ChatUser, reply: ChatReply? = null) = V2ChatMessage(

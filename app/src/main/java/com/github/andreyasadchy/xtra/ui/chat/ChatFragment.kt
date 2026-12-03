@@ -3623,25 +3623,25 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         } else {
             "…"
         }
-        val agoText = status?.lastSuccessAtElapsedMs?.let { lastAt ->
-            val secs = ((now - lastAt) / 1000L).coerceAtLeast(0L).toInt()
-            if (secs <= 2) {
-                getString(R.string.drops_ago_now)
-            } else {
-                getString(R.string.drops_ago_seconds, secs)
-            }
-        }
 
         val isMultiviewNonFocus = mvSummary != null && !mvSummary.isCurrentChannelFocus
         val syncDelayed = status != null &&
             !isMultiviewNonFocus &&
             status.mode == WatchCreditStatusMode.COUNTING &&
-            status.consecutiveOkPings >= 2 &&
-            state.lastHermesProgressAtElapsedMs == null &&
-            !sessionOnThisChannel &&
             drop != null &&
             !drop.isClaimable &&
-            drop.currentMinutesWatched == 0
+            !drop.isClaimed &&
+            status.lastSuccessAtElapsedMs != null &&
+            (now - status.lastSuccessAtElapsedMs) >= 12_000L &&
+            (
+                state.pingsSinceDropAdvance >= 2 ||
+                    (
+                        drop.currentMinutesWatched == 0 &&
+                            status.consecutiveOkPings >= 2 &&
+                            state.lastHermesProgressAtElapsedMs == null &&
+                            !sessionOnThisChannel
+                        )
+                )
 
         val dotColor: Int
         val pillRateSymbol: String
@@ -3714,26 +3714,17 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
             isMultiviewNonFocus -> {
                 dotColor = 0xFFFBBF24.toInt()
                 pillRateSymbol = "1x"
-                proofMessage = getString(
-                    R.string.drops_status_views_only,
-                    status.consecutiveOkPings.coerceAtLeast(1),
-                    nextText,
-                )
+                proofMessage = getString(R.string.drops_status_views_only, nextText)
             }
             syncDelayed -> {
                 dotColor = 0xFFFBBF24.toInt()
                 pillRateSymbol = "1x!"
-                proofMessage = getString(R.string.drops_status_sync_delayed, status.consecutiveOkPings)
+                proofMessage = getString(R.string.drops_status_sync_delayed)
             }
             else -> {
                 dotColor = 0xFF4ADE80.toInt()
                 pillRateSymbol = "1x"
-                proofMessage = getString(
-                    R.string.drops_status_counting,
-                    status.consecutiveOkPings.coerceAtLeast(1),
-                    agoText ?: getString(R.string.drops_ago_now),
-                    nextText,
-                )
+                proofMessage = getString(R.string.drops_status_counting, nextText)
             }
         }
 
@@ -3766,7 +3757,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         }
         dropProgressView?.progressTintList = ColorStateList.valueOf(progressBarTint)
 
-        val wsConnected = viewModel.connectionState.value == ChatViewModel.ConnectionState.CONNECTED
+        val wsConnected = state.hermesLiveSyncConnected
         val metaParts = buildList {
             add(getString(if (wsConnected) R.string.drops_meta_ws_ok else R.string.drops_meta_ws_wait))
             if (drop != null && !drop.isClaimable && !drop.isClaimed &&
@@ -3792,6 +3783,8 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
             } else {
                 isVisible = true
                 val focusName = mvSummary.dropsFocusChannelLogin
+                val activePeers = mvSummary.activePingingChannelLogins
+                    ?: getString(R.string.drops_status_paused_cap_other)
                 text = when {
                     mvSummary.mode == MultiviewWatchCreditMode.STRICT_DROPS && focusName != null ->
                         getString(R.string.drops_multiview_peers_strict, mvSummary.totalStreams, focusName)
@@ -3802,6 +3795,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                             R.string.drops_multiview_peers_no_focus,
                             mvSummary.countingStreams,
                             mvSummary.totalStreams,
+                            activePeers,
                         )
                     mvSummary.allCounting ->
                         getString(R.string.drops_multiview_peers_all, mvSummary.totalStreams, focusName)
@@ -3810,6 +3804,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                             R.string.drops_multiview_peers_partial,
                             mvSummary.countingStreams,
                             mvSummary.totalStreams,
+                            activePeers,
                             focusName,
                         )
                 }
