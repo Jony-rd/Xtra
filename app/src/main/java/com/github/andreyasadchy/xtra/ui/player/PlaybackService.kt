@@ -3466,6 +3466,7 @@ class PlaybackService : MediaSessionService() {
             player.playWhenReady = playWhenReady
         }
         if (BuildConfig.DEBUG) logSystemAudioModeState("applied", player)
+        updatePrimaryPlaybackWatchState(player)
         refreshSystemMediaMetadata()
         mediaSession?.player?.let(::refreshMediaButtonPreferences)
         val result = SettableFuture.create<SessionResult>()

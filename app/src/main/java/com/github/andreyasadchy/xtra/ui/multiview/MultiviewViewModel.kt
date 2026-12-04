@@ -562,6 +562,14 @@ class MultiviewViewModel(
         bypassHttpProxy: Boolean,
     ): PlayerRepository.StreamPlaylistCandidate? {
         val preferences = applicationContext.prefs()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                playerRepository.warmUpWatchCredit(
+                    networkLibrary = preferences.getString(C.NETWORK_LIBRARY, C.OKHTTP),
+                    channelLogin = channelLogin,
+                )
+            }
+        }
         return try {
             playerRepository.loadCleanStreamPlaylistUrl(
                 context = applicationContext,

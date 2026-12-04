@@ -1959,8 +1959,7 @@ class MultiviewPlaybackCoordinator(
         val current = watchCreditSnapshots[playbackSessionId] ?: return false
         return current.session == session &&
             current.liveEligible &&
-            current.dropsStreamLive == true &&
-            (current.isPlaying || current.isBuffering)
+            current.dropsStreamLive == true
     }
 
     private fun ensureEligibilityListenerRegistered() {
@@ -2079,7 +2078,11 @@ class MultiviewPlaybackCoordinator(
             slot.shouldPlay &&
             slot.status != MultiviewSlotStatus.OFFLINE &&
             slot.status != MultiviewSlotStatus.PLAYBACK_UNAVAILABLE &&
-            slot.player.playerError == null
+            (
+                slot.player.playerError == null ||
+                    slot.status == MultiviewSlotStatus.RECONNECTING ||
+                    slot.status == MultiviewSlotStatus.LOADING
+                )
 
     private fun isSlotBeingWatched(slot: MultiviewPlayerSlot, forceNotPlaying: Boolean = false): Boolean =
         !forceNotPlaying &&
@@ -2108,7 +2111,11 @@ class MultiviewPlaybackCoordinator(
                 ) &&
             slot.status != MultiviewSlotStatus.OFFLINE &&
             slot.status != MultiviewSlotStatus.PLAYBACK_UNAVAILABLE &&
-            slot.player.playerError == null
+            (
+                slot.player.playerError == null ||
+                    slot.status == MultiviewSlotStatus.RECONNECTING ||
+                    slot.status == MultiviewSlotStatus.LOADING
+                )
         val dropsStreamLive = slot.status != MultiviewSlotStatus.OFFLINE
         val beingWatched = isSlotBeingWatched(slot, forceNotPlaying)
         val candidateKeys = slots.values.mapNotNullTo(linkedSetOf()) { candidate ->
