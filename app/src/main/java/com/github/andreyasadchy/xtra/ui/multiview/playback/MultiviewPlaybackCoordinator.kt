@@ -1013,11 +1013,16 @@ class MultiviewPlaybackCoordinator(
                 val login = slot.stream.channelLogin?.trim()?.lowercase()
                     ?: throw IllegalArgumentException("missing channel login")
                 val xtraModule = (applicationContext as? XtraApp)?.xtraModule
-                val selection = requestedSelection ?: (
+                val selection = if (requestedSelection != null) {
+                    if (!requestedSelection.customProxy) {
+                        slot.loadedWithSignedInToken = resolvePlaybackAuth?.invoke(slot.stream)?.signedIn
+                    }
+                    requestedSelection
+                } else {
                     withTimeoutOrNull(PLAYLIST_LOAD_TIMEOUT_MS) {
                         loadPlaylistUrl(slot, login, useControlledVaft = xtraModule != null)
                     } ?: throw IOException("Playlist load timed out")
-                )
+                }
                 if (!isActive || slots[slot.identity] !== slot) return@launch
                 slot.customProxy = selection.customProxy
                 slot.currentPlayerType = selection.playerType
@@ -1643,12 +1648,14 @@ class MultiviewPlaybackCoordinator(
                     if (playerTypes.isNotEmpty()) {
                         val login = slot.stream.channelLogin?.trim()?.lowercase() ?: return
                         slot.vaftAvoidanceJob = ensureScope().launch {
+                            val vaftAuth = resolvePlaybackAuth?.invoke(slot.stream)
                             val candidate = try {
                                 loadCleanPlaylist(
                                     login,
                                     playerTypes,
                                     true,
                                     slot.httpProxyDisabled,
+                                    vaftAuth,
                                 )
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
@@ -1724,12 +1731,14 @@ class MultiviewPlaybackCoordinator(
             while (isActive && slots[slot.identity] === slot && slot.usingAlternateStream) {
                 delay(PRIMARY_RESTORE_INTERVAL_MS)
                 if (!isActive || slots[slot.identity] !== slot || !slot.usingAlternateStream) return@launch
+                val restoreAuth = resolvePlaybackAuth?.invoke(slot.stream)
                 val candidate = try {
                     loadCleanPlaylist(
                         login,
                         listOf(primaryPlayerType),
                         true,
                         slot.httpProxyDisabled,
+                        restoreAuth,
                     )
                 } catch (cancelled: CancellationException) {
                     throw cancelled
