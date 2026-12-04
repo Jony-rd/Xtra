@@ -459,7 +459,10 @@ class MultiviewPlaybackCoordinator(
         val keepAudioInBackground = allowBackground && applicationContext.prefs()
             .getBoolean(C.SETTINGS_BACKGROUND_PLAYBACK, true)
         if (keepAudioInBackground && !backgroundServicePrepared &&
-            slots.values.any { (it.shouldPlay || it.player.playWhenReady) && (configuredVolume(it) > 0f || isBackgroundDropsPriority(it)) }
+            slots.values.any {
+                (it.shouldPlay || it.player.playWhenReady) &&
+                    (configuredVolume(it) > 0f || isBackgroundDropsPriority(it) || isBackgroundViewEligible(it))
+            }
         ) {
             backgroundServicePrepared = MultiviewBackgroundPlaybackService.start(applicationContext)
         }
@@ -1745,7 +1748,10 @@ class MultiviewPlaybackCoordinator(
     private fun maintainBackgroundPlaybackService() {
         val shouldPrepare = (lifecycleStarted || backgroundPlayback) &&
             applicationContext.prefs().getBoolean(C.SETTINGS_BACKGROUND_PLAYBACK, true) &&
-            slots.values.any { it.shouldPlay && (configuredVolume(it) > 0f || isBackgroundDropsPriority(it)) }
+            slots.values.any {
+                it.shouldPlay &&
+                    (configuredVolume(it) > 0f || isBackgroundDropsPriority(it) || isBackgroundViewEligible(it))
+            }
         if (!shouldPrepare) {
             backgroundServicePrepared = false
             MultiviewBackgroundPlaybackService.stop(applicationContext)

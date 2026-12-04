@@ -33,6 +33,7 @@ import com.github.andreyasadchy.xtra.util.httpProxyPort
 import com.github.andreyasadchy.xtra.util.prefs
 import com.github.andreyasadchy.xtra.util.watch.ChannelWatchCreditStatus
 import com.github.andreyasadchy.xtra.util.watch.MultiviewWatchCreditMode
+import com.github.andreyasadchy.xtra.util.watch.WatchCreditStatusMode
 import com.github.andreyasadchy.xtra.util.watch.WatchCreditTracker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -84,34 +85,40 @@ class MultiviewViewModel(
             val playbackSessionId = session.playbackSessionId
                 ?: return@MultiviewPlaybackCoordinator false
             val networkLibrary = applicationContext.prefs().getString(C.NETWORK_LIBRARY, C.OKHTTP)
-            val isDropsPriority = watchCreditTracker?.isDropsPriorityChannel(
-                session.channelId,
-                session.channelLogin,
+            val streamsSnapshot = state.value.streams
+            val activeCandidateKeys = streamsSnapshot.mapNotNullTo(linkedSetOf()) { stream ->
+                val status = watchCreditTracker?.statusForChannel(stream.channelId, stream.channelLogin)
+                val inactive = status != null && status.inMultiview && (
+                    status.mode == WatchCreditStatusMode.OFFLINE ||
+                        status.mode == WatchCreditStatusMode.PAUSED_USER ||
+                        status.mode == WatchCreditStatusMode.PAUSED_REWIND ||
+                        status.mode == WatchCreditStatusMode.MISSING_STREAM_ID
+                    )
+                if (inactive) null else WatchCreditTracker.channelFocusKey(stream.channelId, stream.channelLogin)
+            }
+            val isSignedInTarget = watchCreditTracker?.isMultiviewSignedInTarget(
+                channelId = session.channelId,
+                channelLogin = session.channelLogin,
+                candidateChannelKeys = activeCandidateKeys.ifEmpty { null },
             ) ?: true
-            val hasExplicitPriority = watchCreditTracker?.focusedDropsChannelKey?.value != null
-            val firstActiveStream = state.value.streams.firstOrNull()?.let { first ->
+            val slotIndex = streamsSnapshot.indexOfFirst { stream ->
                 WatchCreditTracker.matchesChannel(
-                    first.channelId,
-                    first.channelLogin,
+                    stream.channelId,
+                    stream.channelLogin,
                     session.channelId,
                     session.channelLogin,
                 )
-            } ?: false
-            val isDropsTarget = WatchCreditTracker.isMultiviewDropsTarget(
-                isDropsPriority = isDropsPriority,
-                hasDropsFocus = hasExplicitPriority,
-                isFirstActiveStream = firstActiveStream,
-            )
-            // Send the 1st/Drops stream under the signed-in account and the 2nd view-only stream
-            // as an independent foreground guest viewer so Twitch never throttles Drops progress.
-            val deviceId = if (isDropsTarget) {
+            }.coerceAtLeast(0)
+            // When ★ is ON, only ★ sends signed-in so Twitch protects Drops; when ★ is OFF,
+            // up to 2 streams send signed-in for account views/watch-time and remaining slots send guest views.
+            val deviceId = if (isSignedInTarget) {
                 TwitchApiHelper.resolveWatchDeviceId(applicationContext)
             } else {
-                TwitchApiHelper.resolveGuestWatchDeviceId(applicationContext)
+                TwitchApiHelper.resolveGuestWatchDeviceId(applicationContext, slotIndex)
             }
             val sendResult = playerRepository.sendMinuteWatchedDetailed(
                 networkLibrary = networkLibrary,
-                userId = if (isDropsTarget) session.userId else null,
+                userId = if (isSignedInTarget) session.userId else null,
                 streamId = session.broadcastId,
                 channelId = session.channelId,
                 channelLogin = session.channelLogin,
@@ -124,7 +131,7 @@ class MultiviewViewModel(
                 hidden = false,
                 muted = false,
                 deviceId = deviceId,
-                loggedIn = isDropsTarget,
+                loggedIn = isSignedInTarget,
             )
             watchCreditTracker?.recordMultiviewHeartbeat(
                 channelId = session.channelId,

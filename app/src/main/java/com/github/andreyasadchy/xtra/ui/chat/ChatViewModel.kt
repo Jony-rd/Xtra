@@ -4865,7 +4865,7 @@ class ChatViewModel(
             totalStreams = mvStreams.size,
             countingStreams = activeCount,
             confirmedOkStreams = okCount,
-            allCounting = mvStreams.size <= 2 &&
+            allCounting = mvStreams.isNotEmpty() &&
                 mode == MultiviewWatchCreditMode.DROPS_AND_VIEWS &&
                 okCount >= mvStreams.size,
             mode = mode,

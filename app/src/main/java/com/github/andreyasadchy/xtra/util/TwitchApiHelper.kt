@@ -523,12 +523,26 @@ object TwitchApiHelper {
         return generated
     }
 
-    fun resolveGuestWatchDeviceId(context: Context): String {
+    fun resolveGuestWatchDeviceId(context: Context, slotIndex: Int = 0): String {
+        val normalizedSlot = slotIndex.coerceAtLeast(0)
+        val prefKey = if (normalizedSlot == 0) {
+            WATCH_CREDIT_GUEST_DEVICE_ID_PREF
+        } else {
+            "${WATCH_CREDIT_GUEST_DEVICE_ID_PREF}_$normalizedSlot"
+        }
         val primaryId = resolveWatchDeviceId(context)
         val tokenPrefs = context.tokenPrefs()
-        val saved = tokenPrefs.getString(WATCH_CREDIT_GUEST_DEVICE_ID_PREF, null)
+        val otherUsedIds = buildSet {
+            add(primaryId)
+            for (idx in 0..3) {
+                if (idx == normalizedSlot) continue
+                val key = if (idx == 0) WATCH_CREDIT_GUEST_DEVICE_ID_PREF else "${WATCH_CREDIT_GUEST_DEVICE_ID_PREF}_$idx"
+                tokenPrefs.getString(key, null)?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+            }
+        }
+        val saved = tokenPrefs.getString(prefKey, null)
             ?.trim()
-            ?.takeIf { it.isNotEmpty() && it != primaryId }
+            ?.takeIf { it.isNotEmpty() && it !in otherUsedIds }
         if (saved != null) return saved
 
         val random = java.security.SecureRandom()
@@ -539,8 +553,8 @@ object TwitchApiHelper {
                     append(DEVICE_ID_ALPHABET[random.nextInt(DEVICE_ID_ALPHABET.length)])
                 }
             }
-        } while (generated == primaryId)
-        tokenPrefs.edit().putString(WATCH_CREDIT_GUEST_DEVICE_ID_PREF, generated).apply()
+        } while (generated in otherUsedIds)
+        tokenPrefs.edit().putString(prefKey, generated).apply()
         return generated
     }
 

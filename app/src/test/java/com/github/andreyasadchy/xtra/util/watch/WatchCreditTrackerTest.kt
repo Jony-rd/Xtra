@@ -24,25 +24,59 @@ class WatchCreditTrackerTest {
     }
 
     @Test
-    fun dropsAndViewsModeCapsMultiviewToTwoStreamsWithPriorityAndFirstStream() {
+    fun dropsAndViewsModeAllowsAllFourMultiviewStreamsWithPriorityFirst() {
         val eligible = WatchCreditTracker.selectEligibleMultiviewKeys(
             streams = streams,
             mode = MultiviewWatchCreditMode.DROPS_AND_VIEWS,
             dropsFocusKey = "id:3",
             focusExplicitlyCleared = false,
         )
-        assertEquals(setOf("id:3", "id:1"), eligible)
+        assertEquals(listOf("id:3", "id:1", "id:2", "id:4"), eligible.toList())
     }
 
     @Test
-    fun clearedStarPriorityPrioritizesFirstAndSecondStreamsInOrder() {
+    fun clearedStarPrioritySelectsAllFourStreamsInOrderForViews() {
         val eligible = WatchCreditTracker.selectEligibleMultiviewKeys(
             streams = streams,
             mode = MultiviewWatchCreditMode.DROPS_AND_VIEWS,
             dropsFocusKey = null,
             focusExplicitlyCleared = true,
         )
-        assertEquals(setOf("id:1", "id:2"), eligible)
+        assertEquals(listOf("id:1", "id:2", "id:3", "id:4"), eligible.toList())
+    }
+
+    @Test
+    fun selectSignedInMultiviewKeysUsesOneForStarAndTwoWhenStarOff() {
+        assertEquals(
+            setOf("id:3"),
+            WatchCreditTracker.selectSignedInMultiviewKeys(
+                streams = streams,
+                dropsFocusKey = "id:3",
+            ),
+        )
+        assertEquals(
+            emptySet<String>(),
+            WatchCreditTracker.selectSignedInMultiviewKeys(
+                streams = streams,
+                dropsFocusKey = "id:3",
+                candidateChannelKeys = setOf("id:1", "id:2", "id:4"),
+            ),
+        )
+        assertEquals(
+            setOf("id:1", "id:2"),
+            WatchCreditTracker.selectSignedInMultiviewKeys(
+                streams = streams,
+                dropsFocusKey = null,
+            ),
+        )
+        assertEquals(
+            setOf("id:2", "id:3"),
+            WatchCreditTracker.selectSignedInMultiviewKeys(
+                streams = streams,
+                dropsFocusKey = null,
+                candidateChannelKeys = setOf("id:2", "id:3", "id:4"),
+            ),
+        )
     }
 
     @Test

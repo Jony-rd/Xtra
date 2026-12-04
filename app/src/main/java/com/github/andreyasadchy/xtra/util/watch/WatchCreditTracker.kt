@@ -525,28 +525,14 @@ class WatchCreditTracker(
             return
         }
 
-        // Preserve explicit user Drops focus if that channel is still in Multiview,
-        // or keep OFF if the user explicitly toggled Drops priority off.
+        // Preserve explicit user Drops focus if that channel is still in Multiview.
+        // By default Drops priority (★) starts OFF until the user explicitly enables it.
         val currentFocus = _focusedDropsChannelKey.value
         val currentFocusStillPresent = currentFocus != null && streams.any {
             matchesChannelKey(currentFocus, it.channelId, it.channelLogin)
         }
         if (!currentFocusStillPresent) {
-            if (multiviewFocusExplicitlyCleared) {
-                _focusedDropsChannelKey.value = null
-            } else {
-                val defaultStream = streams.firstOrNull { stream ->
-                    val id = stream.channelId?.let { "id:${it.lowercase(Locale.ROOT)}" }
-                    val login = stream.channelLogin?.let { "login:${it.lowercase(Locale.ROOT)}" }
-                    (activeIdentity != null && (activeIdentity.equals(id, true) || activeIdentity.equals(login, true))) ||
-                        (focusedIdentity != null && (focusedIdentity.equals(id, true) || focusedIdentity.equals(login, true)))
-                } ?: streams.firstOrNull { stream ->
-                    val id = stream.channelId?.let { "id:${it.lowercase(Locale.ROOT)}" }
-                    val login = stream.channelLogin?.let { "login:${it.lowercase(Locale.ROOT)}" }
-                    (audioVolumes[id] ?: audioVolumes[login] ?: 0f) > 0.01f
-                } ?: streams.first()
-                _focusedDropsChannelKey.value = focusKey(defaultStream.channelId, defaultStream.channelLogin)
-            }
+            _focusedDropsChannelKey.value = null
         }
 
         val validMvKeys = streams.map { channelKey(it.channelId, it.channelLogin, inMultiview = true) }.toSet()
@@ -600,15 +586,22 @@ class WatchCreditTracker(
     fun isDropsPriorityChannel(channelId: String?, channelLogin: String?): Boolean {
         val mvStreams = _activeMultiviewStreams.value
         if (mvStreams.isEmpty()) return true
-        val focused = _focusedDropsChannelKey.value
-        if (focused != null) {
-            return matchesChannelKey(focused, channelId, channelLogin)
-        }
-        if (multiviewFocusExplicitlyCleared) {
-            return false
-        }
-        val first = mvStreams.firstOrNull() ?: return true
-        return matchesChannel(first.channelId, first.channelLogin, channelId, channelLogin)
+        val focused = _focusedDropsChannelKey.value ?: return false
+        return matchesChannelKey(focused, channelId, channelLogin)
+    }
+
+    fun isMultiviewSignedInTarget(
+        channelId: String?,
+        channelLogin: String?,
+        candidateChannelKeys: Set<String>? = null,
+    ): Boolean {
+        val targetKey = focusKey(channelId, channelLogin) ?: return false
+        val signedIn = selectSignedInMultiviewKeys(
+            streams = _activeMultiviewStreams.value,
+            dropsFocusKey = _focusedDropsChannelKey.value,
+            candidateChannelKeys = candidateChannelKeys,
+        )
+        return targetKey in signedIn
     }
 
     fun isMultiviewChannelCreditEligible(
@@ -840,7 +833,7 @@ class WatchCreditTracker(
             if (streams.isEmpty()) return emptySet()
             val maxAllowed = when (mode) {
                 MultiviewWatchCreditMode.STRICT_DROPS -> 1
-                MultiviewWatchCreditMode.DROPS_AND_VIEWS -> 2
+                MultiviewWatchCreditMode.DROPS_AND_VIEWS -> 4
             }
             val orderedKeys = buildList {
                 if (dropsFocusKey != null) {
@@ -860,6 +853,31 @@ class WatchCreditTracker(
                 if (candidateChannelKeys != null && key !in candidateChannelKeys) continue
                 selected += key
                 if (selected.size >= maxAllowed) break
+            }
+            return selected
+        }
+
+        internal fun selectSignedInMultiviewKeys(
+            streams: List<Stream>,
+            dropsFocusKey: String?,
+            candidateChannelKeys: Set<String>? = null,
+        ): Set<String> {
+            if (streams.isEmpty()) return emptySet()
+            if (dropsFocusKey != null) {
+                // Keep Drops (★) protected on a single signed-in stream so Twitch never throttles Drops.
+                val present = streams.any {
+                    matchesChannelKey(dropsFocusKey, it.channelId, it.channelLogin)
+                }
+                val active = candidateChannelKeys == null || dropsFocusKey in candidateChannelKeys
+                return if (present && active) setOf(dropsFocusKey) else emptySet()
+            }
+            // Drops (★) OFF: use up to Twitch's 2-stream account limit for real account views & watch-time.
+            val selected = linkedSetOf<String>()
+            for (stream in streams) {
+                val key = focusKey(stream.channelId, stream.channelLogin) ?: continue
+                if (candidateChannelKeys != null && key !in candidateChannelKeys) continue
+                selected += key
+                if (selected.size >= 2) break
             }
             return selected
         }
