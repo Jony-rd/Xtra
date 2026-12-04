@@ -50,6 +50,7 @@ object WatchCreditTelemetry {
         hidden: Boolean = false,
         muted: Boolean = false,
         deviceId: String? = null,
+        loggedIn: Boolean = true,
     ): String {
         require(minutesLogged > 0) { "minutesLogged must be positive" }
         require(secondsOffset in 0..59) { "secondsOffset must be in 0..59" }
@@ -71,17 +72,19 @@ object WatchCreditTelemetry {
                     put("hidden", hidden)
                     put("is_live", true)
                     put("live", true)
-                    put("logged_in", true)
+                    put("logged_in", loggedIn)
                     put("location", "channel")
                     put("minutes_logged", minutesLogged)
                     put("muted", muted)
                     put("player", "site")
                     put("seconds_offset", secondsOffset)
-                    val numericUserId = session.userId.toLongOrNull()
-                    if (numericUserId != null) {
-                        put("user_id", numericUserId)
-                    } else {
-                        put("user_id", session.userId)
+                    if (loggedIn && session.userId.isNotBlank()) {
+                        val numericUserId = session.userId.toLongOrNull()
+                        if (numericUserId != null) {
+                            put("user_id", numericUserId)
+                        } else {
+                            put("user_id", session.userId)
+                        }
                     }
                 }
             })

@@ -811,12 +811,22 @@ class WatchCreditTracker(
         fun channelFocusKey(channelId: String?, channelLogin: String?): String? =
             focusKey(channelId, channelLogin)
 
+        internal fun isMultiviewDropsTarget(
+            isDropsPriority: Boolean,
+            hasDropsFocus: Boolean,
+            isFirstActiveStream: Boolean,
+        ): Boolean = if (hasDropsFocus) isDropsPriority else isFirstActiveStream
+
         internal fun multiviewPayloadFlags(
             isDropsPriority: Boolean,
             hasDropsFocus: Boolean,
             isFirstActiveStream: Boolean,
         ): Pair<Boolean, Boolean> {
-            val primaryForeground = if (hasDropsFocus) isDropsPriority else isFirstActiveStream
+            val primaryForeground = isMultiviewDropsTarget(
+                isDropsPriority = isDropsPriority,
+                hasDropsFocus = hasDropsFocus,
+                isFirstActiveStream = isFirstActiveStream,
+            )
             return (!primaryForeground) to (!primaryForeground)
         }
 

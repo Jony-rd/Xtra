@@ -487,6 +487,7 @@ object TwitchApiHelper {
 
     private const val SESSION_VALIDATION_INTERVAL_MILLIS = 60 * 60 * 1_000L
     private const val WATCH_CREDIT_DEVICE_ID_PREF = "watch_credit_device_id"
+    private const val WATCH_CREDIT_GUEST_DEVICE_ID_PREF = "watch_credit_guest_device_id"
     private const val DEVICE_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz"
 
     fun resolveWatchDeviceId(context: Context): String {
@@ -519,6 +520,27 @@ object TwitchApiHelper {
             }
         }
         tokenPrefs.edit().putString(WATCH_CREDIT_DEVICE_ID_PREF, generated).apply()
+        return generated
+    }
+
+    fun resolveGuestWatchDeviceId(context: Context): String {
+        val primaryId = resolveWatchDeviceId(context)
+        val tokenPrefs = context.tokenPrefs()
+        val saved = tokenPrefs.getString(WATCH_CREDIT_GUEST_DEVICE_ID_PREF, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && it != primaryId }
+        if (saved != null) return saved
+
+        val random = java.security.SecureRandom()
+        var generated: String
+        do {
+            generated = buildString(16) {
+                repeat(16) {
+                    append(DEVICE_ID_ALPHABET[random.nextInt(DEVICE_ID_ALPHABET.length)])
+                }
+            }
+        } while (generated == primaryId)
+        tokenPrefs.edit().putString(WATCH_CREDIT_GUEST_DEVICE_ID_PREF, generated).apply()
         return generated
     }
 

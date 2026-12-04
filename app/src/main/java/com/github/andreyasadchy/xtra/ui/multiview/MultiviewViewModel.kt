@@ -97,14 +97,21 @@ class MultiviewViewModel(
                     session.channelLogin,
                 )
             } ?: false
-            val (hidden, muted) = WatchCreditTracker.multiviewPayloadFlags(
+            val isDropsTarget = WatchCreditTracker.isMultiviewDropsTarget(
                 isDropsPriority = isDropsPriority,
                 hasDropsFocus = hasExplicitPriority,
                 isFirstActiveStream = firstActiveStream,
             )
+            // Send the 1st/Drops stream under the signed-in account and the 2nd view-only stream
+            // as an independent foreground guest viewer so Twitch never throttles Drops progress.
+            val deviceId = if (isDropsTarget) {
+                TwitchApiHelper.resolveWatchDeviceId(applicationContext)
+            } else {
+                TwitchApiHelper.resolveGuestWatchDeviceId(applicationContext)
+            }
             val sendResult = playerRepository.sendMinuteWatchedDetailed(
                 networkLibrary = networkLibrary,
-                userId = session.userId,
+                userId = if (isDropsTarget) session.userId else null,
                 streamId = session.broadcastId,
                 channelId = session.channelId,
                 channelLogin = session.channelLogin,
@@ -114,9 +121,10 @@ class MultiviewViewModel(
                 secondsOffset = secondsOffset,
                 game = game,
                 gameId = gameId,
-                hidden = hidden,
-                muted = muted,
-                deviceId = TwitchApiHelper.resolveWatchDeviceId(applicationContext),
+                hidden = false,
+                muted = false,
+                deviceId = deviceId,
+                loggedIn = isDropsTarget,
             )
             watchCreditTracker?.recordMultiviewHeartbeat(
                 channelId = session.channelId,

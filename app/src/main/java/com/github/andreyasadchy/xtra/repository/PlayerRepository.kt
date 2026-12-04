@@ -1053,6 +1053,7 @@ class PlayerRepository(
         hidden: Boolean = false,
         muted: Boolean = false,
         deviceId: String? = null,
+        loggedIn: Boolean = true,
     ): Boolean = sendMinuteWatchedDetailed(
         networkLibrary = networkLibrary,
         userId = userId,
@@ -1068,6 +1069,7 @@ class PlayerRepository(
         hidden = hidden,
         muted = muted,
         deviceId = deviceId,
+        loggedIn = loggedIn,
     ).success
 
     suspend fun sendMinuteWatchedDetailed(
@@ -1085,6 +1087,7 @@ class PlayerRepository(
         hidden: Boolean = false,
         muted: Boolean = false,
         deviceId: String? = null,
+        loggedIn: Boolean = true,
     ): WatchCreditSendResult = withContext(Dispatchers.IO) {
         val logger = diagnosticsLogger
         val token = if (logger?.isEnabled == true) {
@@ -1105,16 +1108,16 @@ class PlayerRepository(
                     gameId?.let {
                         add(DiagnosticsField(DiagnosticsFieldKey.GAME_ID, it))
                     }
-                    add(DiagnosticsField(DiagnosticsFieldKey.AUTHENTICATED, (!userId.isNullOrBlank()).toString()))
+                    add(DiagnosticsField(DiagnosticsFieldKey.AUTHENTICATED, (loggedIn && !userId.isNullOrBlank()).toString()))
                 },
             )
         } else null
         try {
             val result = run {
-                if (userId.isNullOrBlank() || streamId.isNullOrBlank() || channelId.isNullOrBlank() || channelLogin.isNullOrBlank()) {
+                if ((loggedIn && userId.isNullOrBlank()) || streamId.isNullOrBlank() || channelId.isNullOrBlank() || channelLogin.isNullOrBlank()) {
                     Log.w(
                         WatchCreditTelemetry.LOG_TAG,
-                        "watch heartbeat skipped: missing userId=${!userId.isNullOrBlank()} broadcastId=${!streamId.isNullOrBlank()} channelId=${!channelId.isNullOrBlank()} channelLogin=${!channelLogin.isNullOrBlank()}",
+                        "watch heartbeat skipped: loggedIn=$loggedIn hasUserId=${!userId.isNullOrBlank()} broadcastId=${!streamId.isNullOrBlank()} channelId=${!channelId.isNullOrBlank()} channelLogin=${!channelLogin.isNullOrBlank()}",
                     )
                     return@run WatchCreditSendResult(success = false, errorReason = "missing_id")
                 }
@@ -1123,7 +1126,7 @@ class PlayerRepository(
                     broadcastId = streamId,
                     channelId = channelId,
                     channelLogin = channelLogin,
-                    userId = userId,
+                    userId = if (loggedIn) userId.orEmpty() else "",
                     playbackSessionId = playbackSessionId,
                 )
 
@@ -1199,6 +1202,7 @@ class PlayerRepository(
                     hidden = hidden,
                     muted = muted,
                     deviceId = deviceId,
+                    loggedIn = loggedIn,
                 )
                 val spadeRequest = WatchCreditTelemetry.encodeSpadeDataForm(body)
 

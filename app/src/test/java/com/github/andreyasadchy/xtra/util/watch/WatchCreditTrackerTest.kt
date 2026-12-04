@@ -92,4 +92,40 @@ class WatchCreditTrackerTest {
             ),
         )
     }
+
+    @Test
+    fun isMultiviewDropsTargetMatchesFocusedOrFirstStreamOnly() {
+        assertEquals(
+            true,
+            WatchCreditTracker.isMultiviewDropsTarget(
+                isDropsPriority = true,
+                hasDropsFocus = true,
+                isFirstActiveStream = false,
+            ),
+        )
+        assertEquals(
+            false,
+            WatchCreditTracker.isMultiviewDropsTarget(
+                isDropsPriority = false,
+                hasDropsFocus = true,
+                isFirstActiveStream = true,
+            ),
+        )
+        assertEquals(
+            true,
+            WatchCreditTracker.isMultiviewDropsTarget(
+                isDropsPriority = false,
+                hasDropsFocus = false,
+                isFirstActiveStream = true,
+            ),
+        )
+        assertEquals(
+            false,
+            WatchCreditTracker.isMultiviewDropsTarget(
+                isDropsPriority = false,
+                hasDropsFocus = false,
+                isFirstActiveStream = false,
+            ),
+        )
+    }
 }

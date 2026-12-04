@@ -173,6 +173,27 @@ class WatchCreditTelemetryTest {
     }
 
     @Test
+    fun minuteWatchedPayloadOmitsUserIdWhenGuestLoggedOut() {
+        val payload = WatchCreditTelemetry.buildMinuteWatchedPayload(
+            WatchCreditSession(
+                broadcastId = "broadcast-4",
+                channelId = "channel-4",
+                channelLogin = "channel4",
+                userId = "123456789",
+            ),
+            minutesLogged = 1,
+            secondsOffset = 45,
+            clientTimeMillis = 1_704_116_262_123L,
+            deviceId = "guestdev999",
+            loggedIn = false,
+        )
+        val properties = (Json.parseToJsonElement(payload) as JsonArray).single().jsonObject["properties"]!!.jsonObject
+        assertEquals("false", properties["logged_in"]?.jsonPrimitive?.content)
+        assertNull(properties["user_id"])
+        assertEquals("guestdev999", properties["device_id"]?.jsonPrimitive?.content)
+    }
+
+    @Test
     fun extractCookieValueReadsUniqueIdFromCookieHeader() {
         val header = "twilight-user={}; unique_id=abc123def456; server_session_id=xyz"
         assertEquals("abc123def456", WatchCreditTelemetry.extractCookieValue(header, "unique_id"))

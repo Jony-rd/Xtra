@@ -4884,7 +4884,10 @@ class ChatViewModel(
         val tracker = watchCreditTracker() ?: return
         dropsWatchObserverJob = viewModelScope.launch {
             var lastObservedGameId: String? = currentLivePlaybackGameId(expectedChannelId, expectedChannelLogin)
-            var lastObservedOkPings = 0
+            var lastObservedOkPings = tracker.statusForChannel(expectedChannelId, expectedChannelLogin)
+                ?.consecutiveOkPings ?: 0
+            var lastObservedHermesAt = tracker.lastHermesDropEventAtElapsedMs.value
+            var postPingWakeJob: Job? = null
             combine(
                 tracker.channelStatuses,
                 tracker.activeMultiviewStreams,
@@ -4913,12 +4916,34 @@ class ChatViewModel(
                     lastObservedGameId = currentGameId
                     dropsWakeEvents.trySend(Unit)
                 }
+                if (hermesAt != null && hermesAt != lastObservedHermesAt) {
+                    lastObservedHermesAt = hermesAt
+                    postPingWakeJob?.cancel()
+                    postPingWakeJob = null
+                }
                 val okPings = channelStatus?.consecutiveOkPings ?: 0
-                if (okPings > lastObservedOkPings) {
+                if (okPings != lastObservedOkPings) {
+                    val increased = okPings > lastObservedOkPings
                     lastObservedOkPings = okPings
-                    // Reconcile Twitch session & inventory right after each minute-watched ping
-                    // so progress updates even if Hermes events are delayed or missed.
-                    dropsWakeEvents.trySend(Unit)
+                    if (increased && channelStatus?.isDropsPriority != false) {
+                        val hermesAtOnPing = hermesAt
+                        postPingWakeJob?.cancel()
+                        postPingWakeJob = this@launch.launch {
+                            // Give Twitch's Spade -> GraphQL pipeline ~8s to credit the minute
+                            // before polling if Hermes has not already pushed the update.
+                            delay(DROPS_POST_PING_RECONCILE_DELAY_MILLIS)
+                            if (!isActive ||
+                                activeChannelId != expectedChannelId ||
+                                activeChannelLogin != expectedChannelLogin ||
+                                predictionSessionToken != expectedSessionToken
+                            ) {
+                                return@launch
+                            }
+                            if (tracker.lastHermesDropEventAtElapsedMs.value == hermesAtOnPing) {
+                                dropsWakeEvents.trySend(Unit)
+                            }
+                        }
+                    }
                 }
                 updateDropsUiStateWithTracking { state ->
                     state.copy(
@@ -5272,7 +5297,9 @@ class ChatViewModel(
                     val hasUnstarted = safeDrops.any { !it.isClaimed && it.currentMinutesWatched == 0 }
                     val sessionNotPresent = currentSessionResult !is CurrentDropSessionResult.Present
                     val noPingYet = (statusSnap?.consecutiveOkPings ?: 0) == 0
-                    nextDelayMillis = if (safeDrops.isNotEmpty() && (hasUnstarted || sessionNotPresent || noPingYet)) {
+                    val awaitingAdvance = (statusSnap?.isDropsPriority != false) &&
+                        _dropsUiState.value.pingsSinceDropAdvance >= 1
+                    nextDelayMillis = if (safeDrops.isNotEmpty() && (hasUnstarted || sessionNotPresent || noPingYet || awaitingAdvance)) {
                         DROPS_FAST_REFRESH_MILLIS
                     } else {
                         DROPS_REFRESH_MILLIS
@@ -8952,6 +8979,7 @@ class ChatViewModel(
 
     companion object {
         private const val PICKER_WARM_DELAY_MILLIS = 2_000L
+        private const val DROPS_POST_PING_RECONCILE_DELAY_MILLIS = 8_000L
         private const val DROPS_FAST_REFRESH_MILLIS = 15_000L
         private const val DROPS_REFRESH_MILLIS = 60_000L
         private const val DROPS_SESSION_PROGRESS_STALE_MILLIS = DROPS_REFRESH_MILLIS * 2
