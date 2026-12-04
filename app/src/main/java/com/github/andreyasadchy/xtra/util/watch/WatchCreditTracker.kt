@@ -21,6 +21,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -87,6 +89,14 @@ data class TwitchDropSessionSnapshot(
     val observedAtElapsedMs: Long = SystemClock.elapsedRealtime(),
 )
 
+data class DropAdvanceProgressSnapshot(
+    val accountId: String? = null,
+    val dropId: String,
+    val lastMinutesWatched: Int,
+    val lastAdvanceAtElapsedMs: Long,
+    val pingsSinceAdvance: Int = 0,
+)
+
 /**
  * App-scoped watch-credit coordinator for both single-player (including Audio-Only /
  * Background / disabled chat) and Multiview tiles.
@@ -119,6 +129,9 @@ class WatchCreditTracker(
 
     private val _lastHermesDropEventAtElapsedMs = MutableStateFlow<Long?>(null)
     val lastHermesDropEventAtElapsedMs: StateFlow<Long?> = _lastHermesDropEventAtElapsedMs.asStateFlow()
+
+    private val _dropAdvanceProgress = MutableStateFlow<DropAdvanceProgressSnapshot?>(null)
+    val dropAdvanceProgress: StateFlow<DropAdvanceProgressSnapshot?> = _dropAdvanceProgress.asStateFlow()
     // Always keep 1st (Drops ★) + 2nd stream view counting active without a UI mode toggle.
     private val _multiviewWatchCreditMode = MutableStateFlow(MultiviewWatchCreditMode.DROPS_AND_VIEWS)
     val multiviewWatchCreditMode: StateFlow<MultiviewWatchCreditMode> = _multiviewWatchCreditMode.asStateFlow()
@@ -135,15 +148,19 @@ class WatchCreditTracker(
     )
     private var singleSchedulerJob: Job? = null
     private var singleStreamResolveJob: Job? = null
+    private var singleMetadataPeriodicJob: Job? = null
 
     @Volatile private var singleObservedGeneration: Long? = null
     @Volatile private var singleObservedChannelKey: String? = null
     @Volatile private var singleObservedStreamId: String? = null
     @Volatile private var singleWatchSessionId: Long = 0L
     @Volatile private var singleSessionPlaybackObserved: Boolean = false
+    @Volatile private var singleMetadataBaseStreamId: String? = null
+    @Volatile private var singleMetadataBaseGameId: String? = null
     @Volatile private var singleResolvedStreamId: String? = null
     @Volatile private var singleResolvedGameId: String? = null
     @Volatile private var singleResolvedGameName: String? = null
+    @Volatile private var singleLastMetadataResolveAtMs: Long = 0L
     @Volatile private var singleStreamOffline: Boolean = false
     @Volatile private var lastSingleNextBeatAtMs: Long? = null
     @Volatile private var multiviewFocusExplicitlyCleared: Boolean = false
@@ -187,12 +204,17 @@ class WatchCreditTracker(
             singleObservedChannelKey = null
             singleObservedStreamId = null
             singleSessionPlaybackObserved = false
+            singleMetadataBaseStreamId = null
+            singleMetadataBaseGameId = null
             singleResolvedStreamId = null
             singleResolvedGameId = null
             singleResolvedGameName = null
+            singleLastMetadataResolveAtMs = 0L
             singleStreamOffline = false
             singleStreamResolveJob?.cancel()
             singleStreamResolveJob = null
+            singleMetadataPeriodicJob?.cancel()
+            singleMetadataPeriodicJob = null
             singleScheduleInput.value = WatchCreditScheduleInput(
                 session = null,
                 liveEligible = false,
@@ -214,21 +236,37 @@ class WatchCreditTracker(
             if (channelChanged) {
                 singleObservedChannelKey = chKey
                 singleObservedStreamId = null
+                singleMetadataBaseStreamId = null
+                singleMetadataBaseGameId = null
                 singleResolvedStreamId = null
                 singleResolvedGameId = null
                 singleResolvedGameName = null
+                singleLastMetadataResolveAtMs = 0L
                 singleStreamOffline = false
                 singleStreamResolveJob?.cancel()
                 singleStreamResolveJob = null
+                singleMetadataPeriodicJob?.cancel()
+                singleMetadataPeriodicJob = null
             }
         }
 
         val metadataStreamId = metadata.contentId?.trim()?.takeIf(String::isNotEmpty)
-        if (metadataStreamId != null) {
+        if (metadataStreamId != null && metadataStreamId != singleMetadataBaseStreamId) {
+            singleMetadataBaseStreamId = metadataStreamId
             singleResolvedStreamId = metadataStreamId
             singleStreamOffline = false
         }
-        val activeStreamId = metadataStreamId ?: singleResolvedStreamId
+        val activeStreamId = singleResolvedStreamId ?: metadataStreamId
+
+        val metadataGameId = metadata.categoryId?.trim()?.takeIf(String::isNotEmpty)
+        val metadataGameName = metadata.categoryName?.trim()?.takeIf(String::isNotEmpty)
+        if (metadataGameId != null && metadataGameId != singleMetadataBaseGameId) {
+            singleMetadataBaseGameId = metadataGameId
+            singleResolvedGameId = metadataGameId
+            if (metadataGameName != null) {
+                singleResolvedGameName = metadataGameName
+            }
+        }
 
         val userId = applicationContext.tokenPrefs().getString(C.USER_ID, null)?.takeIf(String::isNotBlank)
         val isLiveContent = metadata.contentType == ViewingPlaybackMetadata.CONTENT_TYPE_LIVE
@@ -257,10 +295,19 @@ class WatchCreditTracker(
                 }
             }
         }
-        if (isLiveContent && !singleStreamOffline && activeStreamId == null &&
+        val nowMs = SystemClock.elapsedRealtime()
+        val metadataStale = singleLastMetadataResolveAtMs == 0L ||
+            (nowMs - singleLastMetadataResolveAtMs) >= SINGLE_METADATA_REFRESH_INTERVAL_MS
+        if (isLiveContent && !singleStreamOffline && !multiviewOwnsChannel &&
             (!channelId.isNullOrBlank() || !channelLogin.isNullOrBlank())
         ) {
-            resolveSingleStreamMetadata(channelId, channelLogin, playback.generation)
+            ensureSingleMetadataPeriodicRefresh(channelId, channelLogin, playback.generation)
+            if (activeStreamId == null || metadataStale) {
+                resolveSingleStreamMetadata(channelId, channelLogin, playback.generation)
+            }
+        } else {
+            singleMetadataPeriodicJob?.cancel()
+            singleMetadataPeriodicJob = null
         }
 
         val session = if (
@@ -284,8 +331,8 @@ class WatchCreditTracker(
             null
         }
 
-        val effectiveGameName = metadata.categoryName?.takeIf(String::isNotBlank) ?: singleResolvedGameName
-        val effectiveGameId = metadata.categoryId?.takeIf(String::isNotBlank) ?: singleResolvedGameId
+        val effectiveGameName = singleResolvedGameName ?: metadataGameName
+        val effectiveGameId = singleResolvedGameId ?: metadataGameId
 
         val recoveringBuffering = singleSessionPlaybackObserved &&
             !playback.isPlaying &&
@@ -343,12 +390,40 @@ class WatchCreditTracker(
         }
     }
 
-    private fun resolveSingleStreamMetadata(
+    private fun ensureSingleMetadataPeriodicRefresh(
         channelId: String?,
         channelLogin: String?,
         expectedGeneration: Long,
     ) {
-        if (singleStreamResolveJob?.isActive == true) return
+        if (singleMetadataPeriodicJob?.isActive == true) return
+        singleMetadataPeriodicJob = appScope.launch(Dispatchers.Default) {
+            while (isActive) {
+                delay(SINGLE_METADATA_REFRESH_INTERVAL_MS)
+                val current = primaryPlaybackWatchState.state.value ?: break
+                if (current.generation != expectedGeneration || singleStreamOffline) break
+                val meta = current.metadata
+                if (meta.contentType != ViewingPlaybackMetadata.CONTENT_TYPE_LIVE) break
+                if (multiviewStreamForChannel(meta.normalizedChannelId, meta.channelLogin) != null) break
+                resolveSingleStreamMetadata(
+                    channelId = meta.normalizedChannelId ?: channelId,
+                    channelLogin = meta.channelLogin ?: channelLogin,
+                    expectedGeneration = expectedGeneration,
+                    force = true,
+                )
+            }
+        }
+    }
+
+    private fun resolveSingleStreamMetadata(
+        channelId: String?,
+        channelLogin: String?,
+        expectedGeneration: Long,
+        force: Boolean = false,
+    ) {
+        if (!force && singleStreamResolveJob?.isActive == true) return
+        if (force) {
+            singleStreamResolveJob?.cancel()
+        }
         singleStreamResolveJob = appScope.launch(Dispatchers.IO) {
             try {
                 val network = applicationContext.prefs().getString(C.NETWORK_LIBRARY, C.OKHTTP)
@@ -362,10 +437,11 @@ class WatchCreditTracker(
                 val stream = response.data?.users?.firstOrNull()?.stream
                 val current = primaryPlaybackWatchState.state.value ?: return@launch
                 if (current.generation != expectedGeneration) return@launch
+                singleLastMetadataResolveAtMs = SystemClock.elapsedRealtime()
                 if (stream?.id?.isNotBlank() == true) {
                     singleResolvedStreamId = stream.id
-                    singleResolvedGameId = stream.game?.id
-                    singleResolvedGameName = stream.game?.displayName
+                    stream.game?.id?.takeIf(String::isNotBlank)?.let { singleResolvedGameId = it }
+                    stream.game?.displayName?.takeIf(String::isNotBlank)?.let { singleResolvedGameName = it }
                     singleStreamOffline = false
                 }
                 handlePrimaryPlaybackChanged(primaryPlaybackWatchState.state.value)
@@ -428,6 +504,9 @@ class WatchCreditTracker(
         if (sendResult.errorReason == "cancelled") return
 
         val now = SystemClock.elapsedRealtime()
+        if (sendResult.success) {
+            _dropAdvanceProgress.update { recordDropAdvancePriorityPing(it, session.userId) }
+        }
         val statusKey = channelKey(session.channelId, session.channelLogin, inMultiview = false)
         _channelStatuses.update { map ->
             val existing = map[statusKey] ?: ChannelWatchCreditStatus(
@@ -486,6 +565,13 @@ class WatchCreditTracker(
             singleResolvedStreamId = null
         } else if (!newStreamId.isNullOrBlank()) {
             singleResolvedStreamId = newStreamId
+        } else {
+            resolveSingleStreamMetadata(
+                channelId = current.metadata.normalizedChannelId,
+                channelLogin = current.metadata.channelLogin,
+                expectedGeneration = current.generation,
+                force = true,
+            )
         }
         handlePrimaryPlaybackChanged(primaryPlaybackWatchState.state.value)
     }
@@ -550,15 +636,25 @@ class WatchCreditTracker(
 
     fun setDropsFocusChannel(channelId: String?, channelLogin: String?) {
         val key = focusKey(channelId, channelLogin) ?: return
+        val changed = _focusedDropsChannelKey.value != key
         multiviewFocusExplicitlyCleared = false
         _focusedDropsChannelKey.value = key
+        if (changed) {
+            val now = SystemClock.elapsedRealtime()
+            _dropAdvanceProgress.update { it?.copy(lastAdvanceAtElapsedMs = now, pingsSinceAdvance = 0) }
+        }
         refreshMultiviewPriorityFlags()
         notifyMultiviewEligibilityChanged()
     }
 
     fun clearDropsFocus() {
+        val changed = _focusedDropsChannelKey.value != null
         multiviewFocusExplicitlyCleared = true
         _focusedDropsChannelKey.value = null
+        if (changed) {
+            val now = SystemClock.elapsedRealtime()
+            _dropAdvanceProgress.update { it?.copy(lastAdvanceAtElapsedMs = now, pingsSinceAdvance = 0) }
+        }
         refreshMultiviewPriorityFlags()
         notifyMultiviewEligibilityChanged()
     }
@@ -685,6 +781,10 @@ class WatchCreditTracker(
         val key = channelKey(channelId, channelLogin, inMultiview = true)
         val now = SystemClock.elapsedRealtime()
         val priority = isDropsPriorityChannel(channelId, channelLogin)
+        if (result.success && priority) {
+            val accountId = applicationContext.tokenPrefs().getString(C.USER_ID, null)?.takeIf(String::isNotBlank)
+            _dropAdvanceProgress.update { recordDropAdvancePriorityPing(it, accountId) }
+        }
         _channelStatuses.update { current ->
             val existing = current[key] ?: ChannelWatchCreditStatus(
                 channelId = channelId,
@@ -763,6 +863,30 @@ class WatchCreditTracker(
         _twitchDropSession.value = null
     }
 
+    fun reconcileDropAdvanceProgress(
+        accountId: String?,
+        dropId: String?,
+        currentMinutesWatched: Int?,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
+    ): DropAdvanceProgressSnapshot? {
+        var latest: DropAdvanceProgressSnapshot? = null
+        _dropAdvanceProgress.update { current ->
+            reconcileDropAdvanceSnapshot(
+                current = current,
+                accountId = accountId,
+                dropId = dropId,
+                currentMinutesWatched = currentMinutesWatched,
+                nowElapsedMs = nowElapsedMs,
+            ).also { latest = it }
+        }
+        return latest
+    }
+
+    fun currentDropAdvanceProgress(accountId: String?): DropAdvanceProgressSnapshot? {
+        val snap = _dropAdvanceProgress.value ?: return null
+        return if (!accountId.isNullOrBlank() && snap.accountId == accountId) snap else null
+    }
+
     private fun inferSessionChannel(
         fallbackChannelId: String?,
         fallbackChannelLogin: String?,
@@ -800,6 +924,60 @@ class WatchCreditTracker(
     companion object {
         const val FIRST_BEAT_DELAY_MS = 15_000L
         const val MINUTE_INTERVAL_MS = 60_000L
+        private const val SINGLE_METADATA_REFRESH_INTERVAL_MS = 3 * 60_000L
+
+        internal fun reconcileDropAdvanceSnapshot(
+            current: DropAdvanceProgressSnapshot?,
+            accountId: String?,
+            dropId: String?,
+            currentMinutesWatched: Int?,
+            nowElapsedMs: Long,
+        ): DropAdvanceProgressSnapshot? {
+            val normalizedAccount = accountId?.takeIf(String::isNotBlank) ?: return null
+            if (current != null && current.accountId != normalizedAccount) {
+                return if (dropId != null && currentMinutesWatched != null) {
+                    DropAdvanceProgressSnapshot(
+                        accountId = normalizedAccount,
+                        dropId = dropId,
+                        lastMinutesWatched = currentMinutesWatched,
+                        lastAdvanceAtElapsedMs = nowElapsedMs,
+                        pingsSinceAdvance = 0,
+                    )
+                } else {
+                    null
+                }
+            }
+            if (dropId == null || currentMinutesWatched == null) {
+                return current
+            }
+            if (current == null || current.dropId != dropId) {
+                return DropAdvanceProgressSnapshot(
+                    accountId = normalizedAccount,
+                    dropId = dropId,
+                    lastMinutesWatched = currentMinutesWatched,
+                    lastAdvanceAtElapsedMs = nowElapsedMs,
+                    pingsSinceAdvance = 0,
+                )
+            }
+            return if (currentMinutesWatched > current.lastMinutesWatched) {
+                current.copy(
+                    lastMinutesWatched = currentMinutesWatched,
+                    lastAdvanceAtElapsedMs = nowElapsedMs,
+                    pingsSinceAdvance = 0,
+                )
+            } else {
+                current
+            }
+        }
+
+        internal fun recordDropAdvancePriorityPing(
+            current: DropAdvanceProgressSnapshot?,
+            accountId: String?,
+        ): DropAdvanceProgressSnapshot? {
+            val normalizedAccount = accountId?.takeIf(String::isNotBlank) ?: return current
+            if (current == null || current.accountId != normalizedAccount) return current
+            return current.copy(pingsSinceAdvance = current.pingsSinceAdvance + 1)
+        }
 
         fun channelFocusKey(channelId: String?, channelLogin: String?): String? =
             focusKey(channelId, channelLogin)

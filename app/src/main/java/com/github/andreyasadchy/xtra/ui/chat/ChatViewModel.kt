@@ -4892,9 +4892,9 @@ class ChatViewModel(
                 tracker.channelStatuses,
                 tracker.activeMultiviewStreams,
                 tracker.focusedDropsChannelKey.combine(tracker.multiviewWatchCreditMode) { k, m -> k to m },
-                tracker.twitchDropSession,
+                tracker.twitchDropSession.combine(tracker.dropAdvanceProgress) { s, adv -> s to adv },
                 tracker.lastHermesDropEventAtElapsedMs.combine(_hermesDropsConnected) { hAt, hConn -> hAt to hConn },
-            ) { statuses, mvStreams, (focusedKey, mvMode), session, (hermesAt, hermesConnected) ->
+            ) { statuses, mvStreams, (focusedKey, mvMode), (session, _), (hermesAt, hermesConnected) ->
                 if (activeChannelId != expectedChannelId ||
                     activeChannelLogin != expectedChannelLogin ||
                     predictionSessionToken != expectedSessionToken
@@ -4963,8 +4963,33 @@ class ChatViewModel(
     }
 
     private fun updateDropsUiStateWithTracking(transform: (DropsUiState) -> DropsUiState) {
+        val tracker = watchCreditTracker()
+        val accountId = applicationContext.tokenPrefs().getString(C.USER_ID, null)
         _dropsUiState.update { previous ->
-            trackDropsUiProgress(previous, transform(previous))
+            val next = transform(previous)
+            val tracked = trackDropsUiProgress(previous, next)
+            val nextDrop = tracked.mostRelevantDrop
+            val trackerSnap = if (tracker != null && !accountId.isNullOrBlank()) {
+                if (nextDrop != null && !nextDrop.isClaimed && !nextDrop.isClaimable) {
+                    tracker.reconcileDropAdvanceProgress(
+                        accountId = accountId,
+                        dropId = nextDrop.id,
+                        currentMinutesWatched = nextDrop.currentMinutesWatched,
+                    )
+                } else {
+                    tracker.currentDropAdvanceProgress(accountId)
+                }
+            } else {
+                null
+            }
+            if (trackerSnap != null && nextDrop != null && trackerSnap.dropId == nextDrop.id) {
+                tracked.copy(
+                    lastDropAdvanceAtElapsedMs = trackerSnap.lastAdvanceAtElapsedMs,
+                    pingsSinceDropAdvance = maxOf(tracked.pingsSinceDropAdvance, trackerSnap.pingsSinceAdvance),
+                )
+            } else {
+                tracked
+            }
         }
     }
 
@@ -4997,6 +5022,7 @@ class ChatViewModel(
 
         val expectedSessionToken = predictionSessionToken
         val expectedAccountId = applicationContext.tokenPrefs().getString(C.USER_ID, null)
+        val initialAdvance = watchCreditTracker()?.currentDropAdvanceProgress(expectedAccountId)
         _dropsUiState.value = DropsUiState(
             channelId = expectedChannelId,
             channelLogin = expectedChannelLogin,
@@ -5004,6 +5030,8 @@ class ChatViewModel(
             twitchSession = watchCreditTracker()?.twitchDropSession?.value,
             lastHermesProgressAtElapsedMs = watchCreditTracker()?.lastHermesDropEventAtElapsedMs?.value,
             hermesLiveSyncConnected = _hermesDropsConnected.value,
+            lastDropAdvanceAtElapsedMs = initialAdvance?.lastAdvanceAtElapsedMs,
+            pingsSinceDropAdvance = initialAdvance?.pingsSinceAdvance ?: 0,
         )
         startDropsWatchObserver(expectedChannelId, expectedChannelLogin, expectedSessionToken)
 

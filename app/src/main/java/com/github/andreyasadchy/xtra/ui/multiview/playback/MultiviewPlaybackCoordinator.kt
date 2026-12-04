@@ -51,6 +51,7 @@ import com.github.andreyasadchy.xtra.ui.player.SmoothHlsTrackSelector
 import com.github.andreyasadchy.xtra.ui.player.StreamHlsMediaSourceFactory
 import com.github.andreyasadchy.xtra.ui.player.TwitchVaftController
 import com.github.andreyasadchy.xtra.util.C
+import com.github.andreyasadchy.xtra.util.TwitchApiHelper
 import com.github.andreyasadchy.xtra.util.HttpProxyAddress
 import com.github.andreyasadchy.xtra.util.httpProxyEnabled
 import com.github.andreyasadchy.xtra.util.httpProxyHost
@@ -99,12 +100,14 @@ import com.github.andreyasadchy.xtra.repository.preload.StreamPreloadPolicy
 @OptIn(UnstableApi::class)
 class MultiviewPlaybackCoordinator(
     context: Context,
-    private val loadPlaylist: suspend (String, Boolean) -> String,
-    private val loadCleanPlaylist: suspend (String, List<String>, Boolean, Boolean) -> PlayerRepository.StreamPlaylistCandidate?,
+    private val loadPlaylist: suspend (String, Boolean, MultiviewPlaybackAuth?) -> String,
+    private val loadCleanPlaylist: suspend (String, List<String>, Boolean, Boolean, MultiviewPlaybackAuth?) -> PlayerRepository.StreamPlaylistCandidate?,
     private val onSnapshot: (String, MultiviewPlaybackSnapshot) -> Unit,
     private val checkStreamLive: (suspend (String) -> Boolean?)? = null,
     private val sendWatchCredit: (suspend (WatchCreditSession, Int, Int, String?, String?) -> Boolean)? = null,
     private val resolveStreamMetadata: (suspend (String) -> Stream?)? = null,
+    private val resolvePlaybackAuth: ((Stream) -> MultiviewPlaybackAuth)? = null,
+    private val onStreamMetadataRefreshed: ((String, Stream) -> Unit)? = null,
 ) {
     private val applicationContext = context.applicationContext
     private var scope = newCoordinatorScope()
@@ -176,12 +179,19 @@ class MultiviewPlaybackCoordinator(
                 start(newSlot)
             } else {
                 if (slot.stream !== stream) {
-                    slot.stream = mergeResolvedStreamMetadata(
-                        current = stream,
-                        resolved = slot.stream,
-                    )
+                    slot.stream = if (slot.lastMetadataRefreshElapsedMs > 0L) {
+                        mergeRefreshedStreamMetadata(
+                            current = stream,
+                            fresh = slot.stream,
+                        )
+                    } else {
+                        mergeResolvedStreamMetadata(
+                            current = stream,
+                            resolved = slot.stream,
+                        )
+                    }
                     updateViewingStats(slot)
-                    ensureMetadataResolved(slot)
+                    refreshSlotMetadata(slot)
                 }
                 if (lifecycleStarted &&
                     !slot.hasMediaSource &&
@@ -195,6 +205,7 @@ class MultiviewPlaybackCoordinator(
         }
         slots.values.forEach { applyQuality(it) }
         updateAudio()
+        reconcileSignedInPlaybackTokens()
         if (lifecycleStarted) maintainBackgroundPlaybackService()
     }
 
@@ -406,7 +417,8 @@ class MultiviewPlaybackCoordinator(
         slots.values.forEach { it.pausedForBackground = false }
         slots.values.forEach { slot ->
             ensureWatchCreditStarted(slot)
-            ensureMetadataResolved(slot)
+            ensurePeriodicMetadataRefresh(slot)
+            refreshSlotMetadata(slot, force = staleAfterIdle)
             restoreBackgroundVideo(slot)
             slot.attachedView?.let { attach(slot.identity, it) }
             val stuckLoading = slot.status == MultiviewSlotStatus.LOADING && slot.loadJob?.isActive != true
@@ -547,10 +559,15 @@ class MultiviewPlaybackCoordinator(
         ) {
             return
         }
+        val categoryChanged = stream.gameId != nextCategoryId
         stream.title = nextTitle
         stream.gameId = nextCategoryId
         stream.gameName = nextCategoryName
         updateViewingStats(slot)
+        onStreamMetadataRefreshed?.invoke(slot.identity, stream)
+        if (categoryChanged) {
+            refreshSlotMetadata(slot, force = true)
+        }
     }
 
     fun updateStreamMetadataForChannel(
@@ -927,6 +944,14 @@ class MultiviewPlaybackCoordinator(
             context = applicationContext,
             xtraModule = xtraModule,
             configuration = configuration,
+            gqlHeadersProvider = { ctx ->
+                resolvePlaybackAuth?.invoke(slot.stream)?.gqlHeaders
+                    ?: TwitchApiHelper.getGQLHeaders(ctx, ctx.prefs().getBoolean(C.TOKEN_INCLUDE_TOKEN_STREAM, true))
+            },
+            deviceIdProvider = { ctx ->
+                resolvePlaybackAuth?.invoke(slot.stream)?.deviceId
+                    ?: TwitchApiHelper.resolveWatchDeviceId(ctx)
+            },
         ).also {
             slot.hlsFactory = it
             slot.configurationFingerprint = configuration.fingerprint
@@ -949,7 +974,8 @@ class MultiviewPlaybackCoordinator(
         requestedSelection: PlaylistSelection? = null,
     ) {
         ensureWatchCreditStarted(slot)
-        ensureMetadataResolved(slot)
+        ensurePeriodicMetadataRefresh(slot)
+        refreshSlotMetadata(slot, force = force)
         slot.retryJob?.cancel()
         slot.loadJob?.cancel()
         slot.liveCheckJob?.cancel()
@@ -1078,6 +1104,7 @@ class MultiviewPlaybackCoordinator(
         val useCustomProxy = !slot.customProxyDisabled &&
             preferences.getBoolean(C.PLAYER_STREAM_PROXY, false) && proxyUrls.isNotEmpty()
         if (useCustomProxy) {
+            slot.loadedWithSignedInToken = null
             return PlaylistSelection(
                 url = proxyUrls.first(),
                 playerType = null,
@@ -1085,6 +1112,8 @@ class MultiviewPlaybackCoordinator(
             )
         }
 
+        val auth = resolvePlaybackAuth?.invoke(slot.stream)
+        slot.loadedWithSignedInToken = auth?.signedIn
         val primaryPlayerType = preferences.getString(C.TOKEN_PLAYER_TYPE, "site") ?: "site"
         if (!useControlledVaft && preferences.isVaftEnabled()) {
             val cleanCandidate = loadCleanPlaylist(
@@ -1092,6 +1121,7 @@ class MultiviewPlaybackCoordinator(
                 listOf(primaryPlayerType),
                 false,
                 slot.httpProxyDisabled,
+                auth,
             )
             if (cleanCandidate != null) {
                 return PlaylistSelection(
@@ -1102,7 +1132,7 @@ class MultiviewPlaybackCoordinator(
             }
         }
         return PlaylistSelection(
-            url = loadPlaylist(login, slot.httpProxyDisabled),
+            url = loadPlaylist(login, slot.httpProxyDisabled, auth),
             playerType = primaryPlayerType,
         )
     }
@@ -1974,8 +2004,24 @@ class MultiviewPlaybackCoordinator(
         val tracker = watchCreditTracker ?: return
         unregisterWatchCreditEligibilityListener = tracker.addMultiviewEligibilityListener {
             ensureScope().launch {
-                slots.values.forEach { updateWatchCreditInput(it) }
+                slots.values.toList().forEach { updateWatchCreditInput(it) }
+                reconcileSignedInPlaybackTokens()
                 maintainBackgroundPlaybackService()
+            }
+        }
+    }
+
+    private fun reconcileSignedInPlaybackTokens() {
+        val authResolver = resolvePlaybackAuth ?: return
+        slots.values.toList().forEach { slot ->
+            val loadedSignedIn = slot.loadedWithSignedInToken ?: return@forEach
+            if (slot.customProxy) return@forEach
+            if (!slot.hasMediaSource && slot.loadJob?.isActive != true) return@forEach
+            val desiredSignedIn = authResolver(slot.stream).signedIn
+            if (loadedSignedIn != desiredSignedIn) {
+                debugLog("channel=${slot.identity} reloading playlist for playback auth switch $loadedSignedIn -> $desiredSignedIn")
+                slot.reloadRequired = true
+                start(slot, force = true)
             }
         }
     }
@@ -2030,12 +2076,40 @@ class MultiviewPlaybackCoordinator(
         ).start()
     }
 
-    private fun ensureMetadataResolved(slot: MultiviewPlayerSlot) {
+    private fun ensurePeriodicMetadataRefresh(slot: MultiviewPlayerSlot) {
+        if (resolveStreamMetadata == null || slot.periodicMetadataJob?.isActive == true) return
+        slot.periodicMetadataJob = ensureScope().launch {
+            while (isActive && slots[slot.identity] === slot) {
+                val intervalMs = if (
+                    slot.stream.id.isNullOrBlank() ||
+                    slot.stream.channelId.isNullOrBlank() ||
+                    slot.stream.gameId.isNullOrBlank()
+                ) {
+                    METADATA_MISSING_RETRY_INTERVAL_MS
+                } else {
+                    METADATA_REFRESH_INTERVAL_MS
+                }
+                delay(intervalMs)
+                if (!isActive || slots[slot.identity] !== slot) return@launch
+                if ((lifecycleStarted || backgroundPlayback) &&
+                    slot.status != MultiviewSlotStatus.OFFLINE
+                ) {
+                    refreshSlotMetadata(slot, force = true)
+                }
+            }
+        }
+    }
+
+    private fun refreshSlotMetadata(slot: MultiviewPlayerSlot, force: Boolean = false) {
         val resolver = resolveStreamMetadata ?: return
         val needsMetadata = slot.stream.id.isNullOrBlank() ||
             slot.stream.channelId.isNullOrBlank() ||
             slot.stream.gameId.isNullOrBlank()
-        if (!needsMetadata || slot.metadataResolveJob?.isActive == true) return
+        val now = SystemClock.elapsedRealtime()
+        val stale = slot.lastMetadataRefreshElapsedMs == 0L ||
+            (now - slot.lastMetadataRefreshElapsedMs) >= METADATA_REFRESH_INTERVAL_MS
+        if (!force && !needsMetadata && !stale) return
+        if (slot.metadataResolveJob?.isActive == true) return
         val login = slot.stream.channelLogin?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return
         slot.metadataResolveJob = ensureScope().launch {
             val resolved = runCatching {
@@ -2044,13 +2118,48 @@ class MultiviewPlaybackCoordinator(
                 }
             }.getOrNull() ?: return@launch
             if (!isActive || slots[slot.identity] !== slot) return@launch
-            slot.stream = mergeResolvedStreamMetadata(
-                current = slot.stream,
-                resolved = resolved,
+            slot.lastMetadataRefreshElapsedMs = SystemClock.elapsedRealtime()
+            val previous = slot.stream
+            val refreshed = mergeRefreshedStreamMetadata(
+                current = previous,
+                fresh = resolved,
             )
+            slot.stream = refreshed
             updateWatchCreditInput(slot)
             updateViewingStats(slot)
+            val metadataChanged = previous.id != refreshed.id ||
+                previous.channelId != refreshed.channelId ||
+                previous.gameId != refreshed.gameId ||
+                previous.gameName != refreshed.gameName ||
+                previous.title != refreshed.title ||
+                previous.viewerCount != refreshed.viewerCount
+            if (metadataChanged) {
+                onStreamMetadataRefreshed?.invoke(slot.identity, refreshed)
+            }
         }
+    }
+
+    private fun mergeRefreshedStreamMetadata(current: Stream, fresh: Stream): Stream {
+        return Stream(
+            id = fresh.id?.takeIf { it.isNotBlank() } ?: current.id,
+            channelId = fresh.channelId?.takeIf { it.isNotBlank() } ?: current.channelId,
+            channelLogin = fresh.channelLogin?.takeIf { it.isNotBlank() } ?: current.channelLogin,
+            channelName = fresh.channelName?.takeIf { it.isNotBlank() } ?: current.channelName,
+            channelImageURL = fresh.channelImageURL?.takeIf { it.isNotBlank() } ?: current.channelImageURL,
+            gameId = fresh.gameId?.takeIf { it.isNotBlank() } ?: current.gameId,
+            gameSlug = fresh.gameSlug?.takeIf { it.isNotBlank() } ?: current.gameSlug,
+            gameName = fresh.gameName?.takeIf { it.isNotBlank() } ?: current.gameName,
+            title = fresh.title?.takeIf { it.isNotBlank() } ?: current.title,
+            thumbnailURL = fresh.thumbnailURL?.takeIf { it.isNotBlank() } ?: current.thumbnailURL,
+            createdAt = fresh.createdAt?.takeIf { it.isNotBlank() } ?: current.createdAt,
+            viewerCount = fresh.viewerCount ?: current.viewerCount,
+            tags = fresh.tags ?: current.tags,
+            dropsAvailable = fresh.dropsAvailable ?: current.dropsAvailable,
+            thumbnailGeneration = current.thumbnailGeneration,
+            broadcasterType = fresh.broadcasterType ?: current.broadcasterType,
+            broadcasterTypeFetchedAtEpochMs = fresh.broadcasterTypeFetchedAtEpochMs
+                ?: current.broadcasterTypeFetchedAtEpochMs,
+        )
     }
 
     private fun mergeResolvedStreamMetadata(current: Stream, resolved: Stream): Stream {
@@ -2281,6 +2390,9 @@ class MultiviewPlaybackCoordinator(
         var liveCheckJob: Job? = null
         internal var watchCreditJob: Job? = null
         internal var metadataResolveJob: Job? = null
+        internal var periodicMetadataJob: Job? = null
+        @Volatile internal var lastMetadataRefreshElapsedMs: Long = 0L
+        @Volatile internal var loadedWithSignedInToken: Boolean? = null
         @Volatile internal var nextWatchCreditAtElapsedMs: Long? = null
         @Volatile internal var lastWatchCreditMode: WatchCreditStatusMode = WatchCreditStatusMode.STARTING
         @Volatile internal var lastWatchCreditBuffering: Boolean = false
@@ -2384,6 +2496,8 @@ class MultiviewPlaybackCoordinator(
             watchCreditJob = null
             metadataResolveJob?.cancel()
             metadataResolveJob = null
+            periodicMetadataJob?.cancel()
+            periodicMetadataJob = null
             attachedView?.let { view ->
                 if (view.player === player) {
                     logVideoSurfaceBinding("multiview_detach", player, view, view.player)
@@ -2404,6 +2518,8 @@ class MultiviewPlaybackCoordinator(
         private const val PLAYLIST_LOAD_TIMEOUT_MS = 10_000L
         private const val STALE_PLAYLIST_IDLE_MS = 5 * 60_000L
         private const val LIVE_STATUS_CHECK_TIMEOUT_MS = 4_000L
+        private const val METADATA_REFRESH_INTERVAL_MS = 3 * 60_000L
+        private const val METADATA_MISSING_RETRY_INTERVAL_MS = 30_000L
         // First beat at 15s ensures 60 pings complete within ~59.25 real minutes;
         // 30s separation avoids identical-second heartbeats on 1st and 2nd streams.
         private val WATCH_CREDIT_INITIAL_DELAYS_MS = longArrayOf(15_000L, 45_000L, 25_000L, 55_000L)
@@ -2415,6 +2531,12 @@ class MultiviewPlaybackCoordinator(
         private const val MEDIA_PLAYLIST_REGEX = "^(?:[a-z0-9-]+\\.playlist\\.(?:live-video|ttvnw)\\.net|video-weaver\\.[a-z0-9-]+\\.hls\\.ttvnw\\.net)$"
     }
 }
+
+data class MultiviewPlaybackAuth(
+    val signedIn: Boolean,
+    val deviceId: String,
+    val gqlHeaders: Map<String, String>,
+)
 
 enum class MultiviewSlotStatus {
     LOADING,

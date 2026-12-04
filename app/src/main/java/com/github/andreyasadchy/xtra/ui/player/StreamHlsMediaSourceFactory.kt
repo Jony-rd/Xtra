@@ -44,6 +44,7 @@ import com.github.andreyasadchy.xtra.player.lowlatency.TwitchHlsRequestRules.MED
 import com.github.andreyasadchy.xtra.player.lowlatency.TwitchHlsRequestRules.MULTIVARIANT_PLAYLIST_REGEX
 import com.github.andreyasadchy.xtra.repository.preload.StreamPlaybackConfiguration
 import com.github.andreyasadchy.xtra.util.C
+import com.github.andreyasadchy.xtra.util.TwitchApiHelper
 import com.github.andreyasadchy.xtra.util.HttpProxyAddress
 import com.github.andreyasadchy.xtra.util.LivePlaybackPolicies
 import com.github.andreyasadchy.xtra.util.m3u8.TwitchVaftDetector
@@ -152,6 +153,12 @@ class StreamHlsMediaSourceFactory(
     private val xtraModule: XtraModule,
     private val configuration: StreamPlaybackConfiguration,
     private val proxyStates: MutableMap<String, StreamProxyState> = ConcurrentHashMap(),
+    private val gqlHeadersProvider: (Context) -> Map<String, String> = { ctx ->
+        TwitchApiHelper.getGQLHeaders(ctx, ctx.prefs().getBoolean(C.TOKEN_INCLUDE_TOKEN_STREAM, true))
+    },
+    private val deviceIdProvider: (Context) -> String = { ctx ->
+        TwitchApiHelper.resolveWatchDeviceId(ctx)
+    },
     private val onProxyPlaylistObservation: (String, StreamRequestObservation) -> Unit = { _, _ -> },
 ) : MediaSource.Factory {
 
@@ -184,7 +191,16 @@ class StreamHlsMediaSourceFactory(
         state.hiddenAudioPlaylist = hiddenAudio
         val channel = mediaItem.mediaId.takeIf { it.startsWith("xtra-live:") }?.split(':')?.getOrNull(2)
         val controlled = if (streamSource && context.prefs().isVaftEnabled() && !channel.isNullOrBlank()) {
-            ControlledVaftPlaylist(context, xtraModule, networkFactory, channel, renditionFormats, configuration.lowLatency)
+            ControlledVaftPlaylist(
+                context = context,
+                module = xtraModule,
+                network = networkFactory,
+                channel = channel,
+                formats = renditionFormats,
+                lowLatency = configuration.lowLatency,
+                gqlHeadersProvider = gqlHeadersProvider,
+                deviceIdProvider = deviceIdProvider,
+            )
         } else null
         state.controlledPlaylist = controlled
         val handoffFactory = if (mediaItem.mediaId.startsWith("vaft-source:")) {

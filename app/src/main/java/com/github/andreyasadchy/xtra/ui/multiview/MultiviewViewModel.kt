@@ -21,6 +21,7 @@ import com.github.andreyasadchy.xtra.model.ui.Stream
 import com.github.andreyasadchy.xtra.repository.GraphQLRepository
 import com.github.andreyasadchy.xtra.repository.HelixRepository
 import com.github.andreyasadchy.xtra.repository.PlayerRepository
+import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewPlaybackAuth
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewPlaybackCoordinator
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewPlaybackSnapshot
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewQualityMode
@@ -85,37 +86,12 @@ class MultiviewViewModel(
             val playbackSessionId = session.playbackSessionId
                 ?: return@MultiviewPlaybackCoordinator false
             val networkLibrary = applicationContext.prefs().getString(C.NETWORK_LIBRARY, C.OKHTTP)
-            val streamsSnapshot = state.value.streams
-            val activeCandidateKeys = streamsSnapshot.mapNotNullTo(linkedSetOf()) { stream ->
-                val status = watchCreditTracker?.statusForChannel(stream.channelId, stream.channelLogin)
-                val inactive = status != null && status.inMultiview && (
-                    status.mode == WatchCreditStatusMode.OFFLINE ||
-                        status.mode == WatchCreditStatusMode.PAUSED_USER ||
-                        status.mode == WatchCreditStatusMode.PAUSED_REWIND ||
-                        status.mode == WatchCreditStatusMode.MISSING_STREAM_ID
-                    )
-                if (inactive) null else WatchCreditTracker.channelFocusKey(stream.channelId, stream.channelLogin)
-            }
-            val isSignedInTarget = watchCreditTracker?.isMultiviewSignedInTarget(
+            val auth = resolvePlaybackAuthForChannel(
                 channelId = session.channelId,
                 channelLogin = session.channelLogin,
-                candidateChannelKeys = activeCandidateKeys.ifEmpty { null },
-            ) ?: true
-            val slotIndex = streamsSnapshot.indexOfFirst { stream ->
-                WatchCreditTracker.matchesChannel(
-                    stream.channelId,
-                    stream.channelLogin,
-                    session.channelId,
-                    session.channelLogin,
-                )
-            }.coerceAtLeast(0)
-            // When ★ is ON, only ★ sends signed-in so Twitch protects Drops; when ★ is OFF,
-            // up to 2 streams send signed-in for account views/watch-time and remaining slots send guest views.
-            val deviceId = if (isSignedInTarget) {
-                TwitchApiHelper.resolveWatchDeviceId(applicationContext)
-            } else {
-                TwitchApiHelper.resolveGuestWatchDeviceId(applicationContext, slotIndex)
-            }
+                excludeMissingStreamId = true,
+            )
+            val isSignedInTarget = auth.signedIn
             val sendResult = playerRepository.sendMinuteWatchedDetailed(
                 networkLibrary = networkLibrary,
                 userId = if (isSignedInTarget) session.userId else null,
@@ -130,7 +106,7 @@ class MultiviewViewModel(
                 gameId = gameId,
                 hidden = false,
                 muted = false,
-                deviceId = deviceId,
+                deviceId = auth.deviceId,
                 loggedIn = isSignedInTarget,
             )
             watchCreditTracker?.recordMultiviewHeartbeat(
@@ -160,6 +136,14 @@ class MultiviewViewModel(
             success
         },
         resolveStreamMetadata = ::resolveLiveStream,
+        resolvePlaybackAuth = { stream ->
+            resolvePlaybackAuthForChannel(
+                channelId = stream.channelId,
+                channelLogin = stream.channelLogin,
+                excludeMissingStreamId = false,
+            )
+        },
+        onStreamMetadataRefreshed = ::applyRefreshedStreamMetadata,
     )
 
     fun initialize(initialStream: Stream?) {
@@ -538,11 +522,121 @@ class MultiviewViewModel(
         }.getOrNull()
     }
 
+    private fun resolvePlaybackAuthForChannel(
+        channelId: String?,
+        channelLogin: String?,
+        excludeMissingStreamId: Boolean,
+    ): MultiviewPlaybackAuth {
+        val preferences = applicationContext.prefs()
+        val streamsSnapshot = state.value.streams
+        val activeCandidateKeys = streamsSnapshot.mapNotNullTo(linkedSetOf()) { stream ->
+            val status = watchCreditTracker?.statusForChannel(stream.channelId, stream.channelLogin)
+            val inactive = status != null && status.inMultiview && (
+                status.mode == WatchCreditStatusMode.OFFLINE ||
+                    status.mode == WatchCreditStatusMode.PAUSED_USER ||
+                    status.mode == WatchCreditStatusMode.PAUSED_REWIND ||
+                    (excludeMissingStreamId && status.mode == WatchCreditStatusMode.MISSING_STREAM_ID)
+                )
+            if (inactive) {
+                null
+            } else {
+                WatchCreditTracker.channelFocusKey(
+                    status?.channelId ?: stream.channelId,
+                    status?.channelLogin ?: stream.channelLogin,
+                )
+            }
+        }
+        val isSignedInTarget = watchCreditTracker?.isMultiviewSignedInTarget(
+            channelId = channelId,
+            channelLogin = channelLogin,
+            candidateChannelKeys = activeCandidateKeys.ifEmpty { null },
+        ) ?: true
+        val slotIndex = streamsSnapshot.indexOfFirst { stream ->
+            WatchCreditTracker.matchesChannel(
+                stream.channelId,
+                stream.channelLogin,
+                channelId,
+                channelLogin,
+            )
+        }.coerceAtLeast(0)
+        // When ★ is ON, only ★ sends signed-in (both Spade & Usher HLS) so Twitch protects Drops;
+        // when ★ is OFF, up to 2 streams send signed-in and remaining slots play/ping as distinct guests.
+        val deviceId = if (isSignedInTarget) {
+            TwitchApiHelper.resolveWatchDeviceId(applicationContext)
+        } else {
+            TwitchApiHelper.resolveGuestWatchDeviceId(applicationContext, slotIndex)
+        }
+        val includeToken = if (isSignedInTarget) {
+            preferences.getBoolean(C.TOKEN_INCLUDE_TOKEN_STREAM, true)
+        } else {
+            false
+        }
+        return MultiviewPlaybackAuth(
+            signedIn = isSignedInTarget,
+            deviceId = deviceId,
+            gqlHeaders = TwitchApiHelper.getGQLHeaders(applicationContext, includeToken),
+        )
+    }
+
+    private fun applyRefreshedStreamMetadata(identity: String, refreshed: Stream) {
+        val current = _state.value
+        val idx = current.streams.indexOfFirst { stream ->
+            MultiviewSessionReducer.stableIdentity(stream).equals(identity, ignoreCase = true) ||
+                WatchCreditTracker.matchesChannel(
+                    stream.channelId,
+                    stream.channelLogin,
+                    refreshed.channelId,
+                    refreshed.channelLogin,
+                )
+        }
+        if (idx < 0) return
+        val existing = current.streams[idx]
+        val existingIdentity = MultiviewSessionReducer.stableIdentity(existing)
+        // Preserve slot identity if channelId was previously null ("login:...") so sync() never recreates the slot.
+        val merged = if (existing.channelId.isNullOrBlank() && !refreshed.channelId.isNullOrBlank()) {
+            Stream(
+                id = refreshed.id,
+                channelId = existing.channelId,
+                channelLogin = refreshed.channelLogin,
+                channelName = refreshed.channelName,
+                channelImageURL = refreshed.channelImageURL,
+                gameId = refreshed.gameId,
+                gameSlug = refreshed.gameSlug,
+                gameName = refreshed.gameName,
+                title = refreshed.title,
+                thumbnailURL = refreshed.thumbnailURL,
+                createdAt = refreshed.createdAt,
+                viewerCount = refreshed.viewerCount,
+                tags = refreshed.tags,
+                dropsAvailable = refreshed.dropsAvailable,
+                thumbnailGeneration = refreshed.thumbnailGeneration,
+                broadcasterType = refreshed.broadcasterType,
+                broadcasterTypeFetchedAtEpochMs = refreshed.broadcasterTypeFetchedAtEpochMs,
+            )
+        } else {
+            refreshed
+        }
+        val unchanged = existing.id == merged.id &&
+            existing.gameId == merged.gameId &&
+            existing.gameName == merged.gameName &&
+            existing.title == merged.title &&
+            existing.viewerCount == merged.viewerCount
+        if (unchanged || MultiviewSessionReducer.stableIdentity(merged) != existingIdentity) return
+        val updatedStreams = current.streams.toMutableList().apply { set(idx, merged) }
+        update(current.copy(streams = updatedStreams), persist = true)
+    }
+
     suspend fun loadStreamPlaylist(
         channelLogin: String,
         bypassHttpProxy: Boolean = false,
+        auth: MultiviewPlaybackAuth? = null,
     ): String {
         val preferences = applicationContext.prefs()
+        val resolvedAuth = auth ?: resolvePlaybackAuthForChannel(
+            channelId = null,
+            channelLogin = channelLogin,
+            excludeMissingStreamId = false,
+        )
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 playerRepository.warmUpWatchCredit(
@@ -554,13 +648,10 @@ class MultiviewViewModel(
         return playerRepository.loadStreamPlaylistUrl(
             context = applicationContext,
             networkLibrary = preferences.getString(C.NETWORK_LIBRARY, C.OKHTTP),
-            gqlHeaders = TwitchApiHelper.getGQLHeaders(
-                applicationContext,
-                preferences.getBoolean(C.TOKEN_INCLUDE_TOKEN_STREAM, true),
-            ),
+            gqlHeaders = resolvedAuth.gqlHeaders,
             channelLogin = channelLogin,
-            randomDeviceId = preferences.getBoolean(C.TOKEN_RANDOM_DEVICE_ID, true),
-            xDeviceId = preferences.getString(C.TOKEN_X_DEVICE_ID, "twitch-web-wall-mason"),
+            randomDeviceId = false,
+            xDeviceId = resolvedAuth.deviceId,
             playerType = preferences.getString(C.TOKEN_PLAYER_TYPE, "site"),
             supportedCodecs = preferences.getString(C.TOKEN_SUPPORTED_CODECS, "av1,h265,h264"),
             proxyPlaybackAccessToken = !bypassHttpProxy && preferences.getBoolean(C.PROXY_PLAYBACK_ACCESS_TOKEN, false),
@@ -576,8 +667,14 @@ class MultiviewViewModel(
         playerTypes: List<String>,
         requireVerifiedClean: Boolean,
         bypassHttpProxy: Boolean,
+        auth: MultiviewPlaybackAuth? = null,
     ): PlayerRepository.StreamPlaylistCandidate? {
         val preferences = applicationContext.prefs()
+        val resolvedAuth = auth ?: resolvePlaybackAuthForChannel(
+            channelId = null,
+            channelLogin = channelLogin,
+            excludeMissingStreamId = false,
+        )
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 playerRepository.warmUpWatchCredit(
@@ -590,13 +687,10 @@ class MultiviewViewModel(
             playerRepository.loadCleanStreamPlaylistUrl(
                 context = applicationContext,
                 networkLibrary = preferences.getString(C.NETWORK_LIBRARY, C.OKHTTP),
-                gqlHeaders = TwitchApiHelper.getGQLHeaders(
-                    applicationContext,
-                    preferences.getBoolean(C.TOKEN_INCLUDE_TOKEN_STREAM, true),
-                ),
+                gqlHeaders = resolvedAuth.gqlHeaders,
                 channelLogin = channelLogin,
-                randomDeviceId = preferences.getBoolean(C.TOKEN_RANDOM_DEVICE_ID, true),
-                xDeviceId = preferences.getString(C.TOKEN_X_DEVICE_ID, "twitch-web-wall-mason"),
+                randomDeviceId = false,
+                xDeviceId = resolvedAuth.deviceId,
                 playerTypes = playerTypes,
                 supportedCodecs = preferences.getString(C.TOKEN_SUPPORTED_CODECS, "av1,h265,h264"),
                 proxyPlaybackAccessToken = !bypassHttpProxy && preferences.getBoolean(C.PROXY_PLAYBACK_ACCESS_TOKEN, false),

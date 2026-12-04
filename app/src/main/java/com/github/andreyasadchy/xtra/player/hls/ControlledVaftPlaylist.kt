@@ -47,7 +47,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.util.UUID
 import java.time.Instant
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -67,6 +66,12 @@ class ControlledVaftPlaylist(
     private val channel: String,
     private val formats: ConcurrentHashMap<String, Format>,
     private val lowLatency: Boolean,
+    private val gqlHeadersProvider: (Context) -> Map<String, String> = { ctx ->
+        TwitchApiHelper.getGQLHeaders(ctx, ctx.prefs().getBoolean(Settings.TOKEN_INCLUDE_TOKEN_STREAM, true))
+    },
+    private val deviceIdProvider: (Context) -> String = { ctx ->
+        TwitchApiHelper.resolveWatchDeviceId(ctx)
+    },
 ) {
     class WaitingForVerifiedMediaException : IOException("Verified live media is being resolved")
     private data class Published(
@@ -171,7 +176,6 @@ class ControlledVaftPlaylist(
     } }
 
     private val primaryType = context.prefs().getString(Settings.TOKEN_PLAYER_TYPE, "site") ?: "site"
-    private val deviceId = UUID.randomUUID().toString().replace("-", "")
     private val subtitleRoutes = ConcurrentHashMap.newKeySet<String>()
     private val feeds = ConcurrentHashMap<String, Feed>()
     private data class CachedMaster(val playlist: HlsMultivariantPlaylist, val fetchedMs: Long)
@@ -651,8 +655,8 @@ class ControlledVaftPlaylist(
             val prefs = context.prefs()
             val url = module.playerRepository.loadStreamPlaylistUrl(
                 context, prefs.getString(Settings.NETWORK_LIBRARY, Settings.OKHTTP),
-                TwitchApiHelper.getGQLHeaders(context, prefs.getBoolean(Settings.TOKEN_INCLUDE_TOKEN_STREAM, true)),
-                channel, false, deviceId, type, prefs.getString(Settings.TOKEN_SUPPORTED_CODECS, "av1,h265,h264"),
+                gqlHeadersProvider(context),
+                channel, false, deviceIdProvider(context), type, prefs.getString(Settings.TOKEN_SUPPORTED_CODECS, "av1,h265,h264"),
                 prefs.getBoolean(Settings.PROXY_PLAYBACK_ACCESS_TOKEN, false), prefs.httpProxyHost(), prefs.httpProxyPort(),
                 prefs.getString(Settings.PROXY_USER, null), prefs.getString(Settings.PROXY_PASSWORD, null), lowLatency = lowLatency,
             )

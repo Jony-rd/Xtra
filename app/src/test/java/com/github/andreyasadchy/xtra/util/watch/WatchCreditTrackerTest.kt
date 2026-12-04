@@ -2,6 +2,7 @@ package com.github.andreyasadchy.xtra.util.watch
 
 import com.github.andreyasadchy.xtra.model.ui.Stream
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class WatchCreditTrackerTest {
@@ -159,6 +160,67 @@ class WatchCreditTrackerTest {
                 isDropsPriority = false,
                 hasDropsFocus = false,
                 isFirstActiveStream = false,
+            ),
+        )
+    }
+
+    @Test
+    fun dropAdvanceSnapshotSurvivesTransientNullDropsAndResetsOnAdvanceOrAccountSwitch() {
+        val t0 = WatchCreditTracker.reconcileDropAdvanceSnapshot(
+            current = null,
+            accountId = "user-1",
+            dropId = "drop-fast53",
+            currentMinutesWatched = 122,
+            nowElapsedMs = 1_000L,
+        )
+        assertEquals(122, t0?.lastMinutesWatched)
+        assertEquals(0, t0?.pingsSinceAdvance)
+
+        val afterPing1 = WatchCreditTracker.recordDropAdvancePriorityPing(t0, "user-1")
+        val afterPing2 = WatchCreditTracker.recordDropAdvancePriorityPing(afterPing1, "user-1")
+        assertEquals(2, afterPing2?.pingsSinceAdvance)
+
+        // Switching chat tabs or encountering a transient empty drop list keeps the stall state intact.
+        val transientNull = WatchCreditTracker.reconcileDropAdvanceSnapshot(
+            current = afterPing2,
+            accountId = "user-1",
+            dropId = null,
+            currentMinutesWatched = null,
+            nowElapsedMs = 130_000L,
+        )
+        assertEquals(2, transientNull?.pingsSinceAdvance)
+        assertEquals(1_000L, transientNull?.lastAdvanceAtElapsedMs)
+
+        // Observing the same minute preserves stalled ping count.
+        val sameMinute = WatchCreditTracker.reconcileDropAdvanceSnapshot(
+            current = transientNull,
+            accountId = "user-1",
+            dropId = "drop-fast53",
+            currentMinutesWatched = 122,
+            nowElapsedMs = 135_000L,
+        )
+        assertEquals(2, sameMinute?.pingsSinceAdvance)
+
+        // Advancing by +1 minute resets stalled ping count and updates lastAdvanceAtElapsedMs.
+        val advanced = WatchCreditTracker.reconcileDropAdvanceSnapshot(
+            current = sameMinute,
+            accountId = "user-1",
+            dropId = "drop-fast53",
+            currentMinutesWatched = 123,
+            nowElapsedMs = 140_000L,
+        )
+        assertEquals(123, advanced?.lastMinutesWatched)
+        assertEquals(0, advanced?.pingsSinceAdvance)
+        assertEquals(140_000L, advanced?.lastAdvanceAtElapsedMs)
+
+        // Switching account clears previous account's drop stall snapshot.
+        assertNull(
+            WatchCreditTracker.reconcileDropAdvanceSnapshot(
+                current = advanced,
+                accountId = "user-2",
+                dropId = null,
+                currentMinutesWatched = null,
+                nowElapsedMs = 150_000L,
             ),
         )
     }

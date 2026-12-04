@@ -3625,6 +3625,10 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         }
 
         val isMultiviewNonFocus = mvSummary != null && !mvSummary.isCurrentChannelFocus
+        val stalledByTime = state.lastDropAdvanceAtElapsedMs != null &&
+            (now - state.lastDropAdvanceAtElapsedMs) >= 180_000L
+        val persistentStall = state.pingsSinceDropAdvance >= 3 || stalledByTime
+        val recentSuccessElapsed = status?.lastSuccessAtElapsedMs?.let { now - it } ?: 0L
         val syncDelayed = status != null &&
             !isMultiviewNonFocus &&
             status.mode == WatchCreditStatusMode.COUNTING &&
@@ -3632,14 +3636,19 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
             !drop.isClaimable &&
             !drop.isClaimed &&
             status.lastSuccessAtElapsedMs != null &&
-            (now - status.lastSuccessAtElapsedMs) >= 12_000L &&
             (
-                state.pingsSinceDropAdvance >= 2 ||
+                persistentStall ||
                     (
-                        drop.currentMinutesWatched == 0 &&
-                            status.consecutiveOkPings >= 2 &&
-                            state.lastHermesProgressAtElapsedMs == null &&
-                            !sessionOnThisChannel
+                        recentSuccessElapsed >= 12_000L &&
+                            (
+                                state.pingsSinceDropAdvance >= 2 ||
+                                    (
+                                        drop.currentMinutesWatched == 0 &&
+                                            status.consecutiveOkPings >= 2 &&
+                                            state.lastHermesProgressAtElapsedMs == null &&
+                                            !sessionOnThisChannel
+                                        )
+                                )
                         )
                 )
 
