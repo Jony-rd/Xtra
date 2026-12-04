@@ -64,6 +64,7 @@ import com.github.andreyasadchy.xtra.util.LivePriorityCatchUpTracker
 import com.github.andreyasadchy.xtra.util.NetworkUtils.proxyCandidates
 import com.github.andreyasadchy.xtra.util.prefs
 import com.github.andreyasadchy.xtra.util.tokenPrefs
+import com.github.andreyasadchy.xtra.util.watch.MultiviewWatchCreditMode
 import com.github.andreyasadchy.xtra.util.watch.WatchCreditScheduleInput
 import com.github.andreyasadchy.xtra.util.watch.WatchCreditScheduler
 import com.github.andreyasadchy.xtra.util.watch.WatchCreditSession
