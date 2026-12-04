@@ -140,6 +140,7 @@ class WatchCreditTracker(
     @Volatile private var singleObservedChannelKey: String? = null
     @Volatile private var singleObservedStreamId: String? = null
     @Volatile private var singleWatchSessionId: Long = 0L
+    @Volatile private var singleSessionPlaybackObserved: Boolean = false
     @Volatile private var singleResolvedStreamId: String? = null
     @Volatile private var singleResolvedGameId: String? = null
     @Volatile private var singleResolvedGameName: String? = null
@@ -185,6 +186,7 @@ class WatchCreditTracker(
             singleObservedGeneration = null
             singleObservedChannelKey = null
             singleObservedStreamId = null
+            singleSessionPlaybackObserved = false
             singleResolvedStreamId = null
             singleResolvedGameId = null
             singleResolvedGameName = null
@@ -235,9 +237,13 @@ class WatchCreditTracker(
             activeStreamId != singleObservedStreamId
         if (channelChanged || streamChanged || !isLiveContent || singleWatchSessionId == 0L) {
             singleWatchSessionId++
+            singleSessionPlaybackObserved = false
         }
         if (activeStreamId != null) {
             singleObservedStreamId = activeStreamId
+        }
+        if (playback.isPlaying || playback.isBuffering) {
+            singleSessionPlaybackObserved = true
         }
         val multiviewOwnsChannel = multiviewStreamForChannel(channelId, channelLogin) != null
 
@@ -281,12 +287,20 @@ class WatchCreditTracker(
         val effectiveGameName = metadata.categoryName?.takeIf(String::isNotBlank) ?: singleResolvedGameName
         val effectiveGameId = metadata.categoryId?.takeIf(String::isNotBlank) ?: singleResolvedGameId
 
+        val recoveringBuffering = singleSessionPlaybackObserved &&
+            !playback.isPlaying &&
+            playback.playWhenReady &&
+            playback.liveEligible &&
+            isLiveContent &&
+            !singleStreamOffline &&
+            !multiviewOwnsChannel
+        val effectiveBuffering = (playback.isBuffering && playback.playWhenReady) || recoveringBuffering
         singleScheduleInput.value = WatchCreditScheduleInput(
             session = session,
             liveEligible = playback.liveEligible && isLiveContent && !multiviewOwnsChannel,
             dropsStreamLive = !singleStreamOffline,
             isPlaying = playback.isPlaying,
-            isBuffering = playback.isBuffering && playback.playWhenReady,
+            isBuffering = effectiveBuffering,
             game = effectiveGameName,
             gameId = effectiveGameId,
         )
@@ -315,7 +329,7 @@ class WatchCreditTracker(
                 channelId = channelId ?: base.channelId,
                 channelLogin = channelLogin ?: base.channelLogin,
                 mode = mode,
-                isBuffering = playback.isBuffering && playback.playWhenReady,
+                isBuffering = effectiveBuffering,
                 isAudioOnly = playback.isAudioOnly,
                 isBackground = playback.isBackground,
                 isMuted = playback.isMuted,

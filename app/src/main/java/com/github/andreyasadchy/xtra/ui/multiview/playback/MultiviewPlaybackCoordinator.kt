@@ -2145,8 +2145,11 @@ class MultiviewPlaybackCoordinator(
         } else {
             null
         }
+        val recoveringLive = sessionActive && !beingWatched
         val isPlayingNow = beingWatched && slot.player.playbackState == Player.STATE_READY
-        val isBufferingCreditNow = beingWatched && slot.player.playbackState == Player.STATE_BUFFERING
+        val isBufferingCreditNow =
+            (beingWatched && slot.player.playbackState == Player.STATE_BUFFERING) ||
+                (recoveringLive && slot.hasMediaSource)
         val scheduleInput = WatchCreditScheduleInput(
             session = session,
             liveEligible = sessionActive && creditEligible,
@@ -2162,7 +2165,6 @@ class MultiviewPlaybackCoordinator(
         } else {
             watchCreditSnapshots.remove(slot.watchGeneration)
         }
-        val recoveringLive = sessionActive && !beingWatched
         val mode = when {
             userId == null -> WatchCreditStatusMode.NO_AUTH
             slot.status == MultiviewSlotStatus.OFFLINE || slot.status == MultiviewSlotStatus.PLAYBACK_UNAVAILABLE ->

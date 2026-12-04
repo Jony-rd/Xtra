@@ -68,6 +68,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -1209,6 +1210,20 @@ class PlayerRepository(
                     Log.d(WatchCreditTelemetry.LOG_TAG, "watch heartbeat retry skipped: session ended after post")
                     return@run WatchCreditSendResult(success = false, errorReason = "cancelled")
                 }
+                val transientFailure = if (firstAttempt.errorReason == "network" || firstAttempt.errorReason == "dns") {
+                    delay(2_000L)
+                    if (!isSessionCurrent()) {
+                        Log.d(WatchCreditTelemetry.LOG_TAG, "watch heartbeat retry skipped: session ended during backoff")
+                        return@run WatchCreditSendResult(success = false, errorReason = "cancelled")
+                    }
+                    val transientRetry = postMinuteWatched(networkLibrary, spadeUrl, spadeRequest, minutesLogged, secondsOffset)
+                    if (transientRetry.success) {
+                        return@run transientRetry
+                    }
+                    transientRetry
+                } else {
+                    firstAttempt
+                }
                 if (!fromCache) {
                     watchCreditMutex.withLock {
                         if (cachedSpadeUrl == spadeUrl) {
@@ -1216,7 +1231,7 @@ class PlayerRepository(
                             cachedSpadeUrlElapsedMs = 0L
                         }
                     }
-                    return@run firstAttempt
+                    return@run transientFailure
                 }
 
                 Log.w(WatchCreditTelemetry.LOG_TAG, "cached Spade URL failed; rediscovering and retrying once")
