@@ -186,6 +186,59 @@ class ChatViewModelTest {
         assertEquals(75_000L, s3.lastDropAdvanceAtElapsedMs)
     }
 
+    @Test
+    fun nonPriorityMultiviewChatDoesNotOverwriteDropsAdvanceTracker() {
+        val drop = TwitchDrop(
+            id = "drop-2",
+            campaignId = "camp-2",
+            campaignName = "Other",
+            gameName = "OtherGame",
+            name = "OtherReward",
+            rewardName = "OtherReward",
+            imageUrl = null,
+            currentMinutesWatched = 10,
+            requiredMinutesWatched = 60,
+            isClaimed = false,
+        )
+        assertEquals(false, shouldReconcileDropAdvanceTracker(isDropsPriority = false, drop = drop))
+        assertEquals(true, shouldReconcileDropAdvanceTracker(isDropsPriority = true, drop = drop))
+        assertEquals(false, shouldReconcileDropAdvanceTracker(isDropsPriority = true, drop = drop.copy(isClaimed = true)))
+    }
+
+    @Test
+    fun pendingPostPingReconcileDelayCoversRecentPingBeforeChatSwitch() {
+        assertEquals(
+            5_000L,
+            pendingPostPingReconcileDelayMillis(
+                isDropsPriority = true,
+                lastSuccessAtElapsedMs = 10_000L,
+                lastHermesProgressAtElapsedMs = 9_000L,
+                nowElapsedMs = 13_000L,
+                reconcileDelayMillis = 8_000L,
+            ),
+        )
+        assertEquals(
+            null,
+            pendingPostPingReconcileDelayMillis(
+                isDropsPriority = true,
+                lastSuccessAtElapsedMs = 10_000L,
+                lastHermesProgressAtElapsedMs = 12_000L,
+                nowElapsedMs = 13_000L,
+                reconcileDelayMillis = 8_000L,
+            ),
+        )
+        assertEquals(
+            null,
+            pendingPostPingReconcileDelayMillis(
+                isDropsPriority = false,
+                lastSuccessAtElapsedMs = 10_000L,
+                lastHermesProgressAtElapsedMs = null,
+                nowElapsedMs = 13_000L,
+                reconcileDelayMillis = 8_000L,
+            ),
+        )
+    }
+
     private fun v2Message(id: String, user: ChatUser, reply: ChatReply? = null) = V2ChatMessage(
         id = ChatMessageId(id),
         channelId = "channel",

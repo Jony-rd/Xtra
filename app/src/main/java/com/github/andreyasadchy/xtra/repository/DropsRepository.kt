@@ -109,7 +109,16 @@ class DropsRepository(
     val dashboard: StateFlow<List<TwitchDropCampaign>> = _dashboard.asStateFlow()
     val dashboardError: StateFlow<Throwable?> = _dashboardError.asStateFlow()
 
-    suspend fun refreshInventory(force: Boolean = false): DropsInventoryState =
+    fun lastInventoryRefreshAgeMillis(nowElapsed: Long = SystemClock.elapsedRealtime()): Long {
+        val refreshedAt = lastInventoryRefreshElapsed
+        if (refreshedAt <= 0L) return Long.MAX_VALUE
+        return (nowElapsed - refreshedAt).coerceAtLeast(0L)
+    }
+
+    suspend fun refreshInventory(
+        force: Boolean = false,
+        maxCacheAgeMillis: Long = INVENTORY_CACHE_MILLIS,
+    ): DropsInventoryState =
         inventoryRefreshMutex.withLock {
             val headers = TwitchApiHelper.getGQLHeaders(context, true)
             if (headers[C.HEADER_TOKEN].isNullOrBlank()) {
@@ -123,7 +132,7 @@ class DropsRepository(
             val now = SystemClock.elapsedRealtime()
             if (!force &&
                 _inventory.value.loaded &&
-                now - lastInventoryRefreshElapsed < INVENTORY_CACHE_MILLIS
+                now - lastInventoryRefreshElapsed < maxCacheAgeMillis
             ) {
                 return@withLock _inventory.value
             }

@@ -18,9 +18,11 @@ import com.github.andreyasadchy.xtra.diagnostics.DiagnosticsSeverity
 import com.github.andreyasadchy.xtra.diagnostics.DiagnosticsTransport
 import com.github.andreyasadchy.xtra.model.chat.Raid
 import com.github.andreyasadchy.xtra.model.ui.Stream
+import com.github.andreyasadchy.xtra.repository.DropsRepository
 import com.github.andreyasadchy.xtra.repository.GraphQLRepository
 import com.github.andreyasadchy.xtra.repository.HelixRepository
 import com.github.andreyasadchy.xtra.repository.PlayerRepository
+import kotlinx.coroutines.delay
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewPlaybackAuth
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewPlaybackCoordinator
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewPlaybackSnapshot
@@ -56,6 +58,7 @@ class MultiviewViewModel(
     private val trustManager: Lazy<X509TrustManager>,
     private val diagnosticsLogger: DiagnosticsLogger? = null,
     private val watchCreditTracker: WatchCreditTracker? = null,
+    private val dropsRepository: DropsRepository? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(loadState())
     val state: StateFlow<MultiviewSessionState> = _state.asStateFlow()
@@ -65,6 +68,7 @@ class MultiviewViewModel(
     private val bannerUrlCache = ConcurrentHashMap<String, String>()
     private val previousNonAudioQualityOverrides = mutableMapOf<String, String?>()
     private var raidMonitoringJob: Job? = null
+    private var backgroundDropsAutoClaimJob: Job? = null
     private var raidMonitor: MultiviewRaidMonitor? = null
     private var raidMonitoringGeneration: Any? = null
     private var raidPreferenceListenerRegistered = false
@@ -116,6 +120,11 @@ class MultiviewViewModel(
                 result = sendResult,
             )
             val success = sendResult.success
+            if (success && isSignedInTarget &&
+                watchCreditTracker?.isDropsPriorityChannel(session.channelId, session.channelLogin) == true
+            ) {
+                scheduleBackgroundAutoClaimIfNeeded()
+            }
             if (diagnosticsLogger?.isEnabled == true) {
                 diagnosticsLogger.event(
                     category = DiagnosticsCategory.PROGRESSION,
@@ -707,7 +716,25 @@ class MultiviewViewModel(
         }
     }
 
+    private fun scheduleBackgroundAutoClaimIfNeeded() {
+        val repo = dropsRepository ?: return
+        if (!applicationContext.prefs().getBoolean(C.CHAT_DROPS_AUTO_CLAIM, false)) return
+        backgroundDropsAutoClaimJob?.cancel()
+        backgroundDropsAutoClaimJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(9_000L)
+            if (!applicationContext.prefs().getBoolean(C.CHAT_DROPS_AUTO_CLAIM, false)) return@launch
+            if (repo.lastInventoryRefreshAgeMillis() >= 15_000L) {
+                val inventory = repo.refreshInventory(force = true)
+                if (inventory.error == null) {
+                    repo.autoClaimCompletedDrops()
+                }
+            }
+        }
+    }
+
     override fun onCleared() {
+        backgroundDropsAutoClaimJob?.cancel()
+        backgroundDropsAutoClaimJob = null
         stopRaidMonitoring()
         playbackCoordinator.releaseAll()
     }
@@ -925,6 +952,7 @@ class MultiviewViewModel(
                     trustManager = xtraModule.trustManager,
                     diagnosticsLogger = xtraModule.diagnosticsLogger,
                     watchCreditTracker = xtraModule.watchCreditTracker,
+                    dropsRepository = xtraModule.dropsRepository,
                 )
             }
         }

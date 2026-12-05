@@ -306,6 +306,27 @@ internal fun trackDropsUiProgress(
     }
 }
 
+internal fun shouldReconcileDropAdvanceTracker(
+    isDropsPriority: Boolean,
+    drop: TwitchDrop?,
+): Boolean = isDropsPriority && drop != null && !drop.isClaimed && !drop.isClaimable
+
+internal fun pendingPostPingReconcileDelayMillis(
+    isDropsPriority: Boolean,
+    lastSuccessAtElapsedMs: Long?,
+    lastHermesProgressAtElapsedMs: Long?,
+    nowElapsedMs: Long,
+    reconcileDelayMillis: Long = 8_000L,
+): Long? {
+    if (!isDropsPriority || lastSuccessAtElapsedMs == null) return null
+    if (lastHermesProgressAtElapsedMs != null && lastHermesProgressAtElapsedMs >= lastSuccessAtElapsedMs) {
+        return null
+    }
+    val elapsed = (nowElapsedMs - lastSuccessAtElapsedMs).coerceAtLeast(0L)
+    if (elapsed >= reconcileDelayMillis) return null
+    return (reconcileDelayMillis - elapsed).coerceAtLeast(250L)
+}
+
 data class MultiviewDropPeerSummary(
     val totalStreams: Int = 0,
     val countingStreams: Int = 0,
@@ -4886,8 +4907,31 @@ class ChatViewModel(
             var lastObservedGameId: String? = currentLivePlaybackGameId(expectedChannelId, expectedChannelLogin)
             var lastObservedOkPings = tracker.statusForChannel(expectedChannelId, expectedChannelLogin)
                 ?.consecutiveOkPings ?: 0
+            val initialStatus = tracker.statusForChannel(expectedChannelId, expectedChannelLogin)
             var lastObservedHermesAt = tracker.lastHermesDropEventAtElapsedMs.value
-            var postPingWakeJob: Job? = null
+            var postPingWakeJob: Job? = pendingPostPingReconcileDelayMillis(
+                isDropsPriority = initialStatus?.isDropsPriority != false &&
+                    tracker.isDropsPriorityChannel(expectedChannelId, expectedChannelLogin),
+                lastSuccessAtElapsedMs = initialStatus?.lastSuccessAtElapsedMs,
+                lastHermesProgressAtElapsedMs = lastObservedHermesAt,
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+                reconcileDelayMillis = DROPS_POST_PING_RECONCILE_DELAY_MILLIS,
+            )?.let { remainingDelay ->
+                this@launch.launch {
+                    val hermesAtOnPing = lastObservedHermesAt
+                    delay(remainingDelay)
+                    if (!isActive ||
+                        activeChannelId != expectedChannelId ||
+                        activeChannelLogin != expectedChannelLogin ||
+                        predictionSessionToken != expectedSessionToken
+                    ) {
+                        return@launch
+                    }
+                    if (tracker.lastHermesDropEventAtElapsedMs.value == hermesAtOnPing) {
+                        dropsWakeEvents.trySend(Unit)
+                    }
+                }
+            }
             combine(
                 tracker.channelStatuses,
                 tracker.activeMultiviewStreams,
@@ -4969,11 +5013,14 @@ class ChatViewModel(
             val next = transform(previous)
             val tracked = trackDropsUiProgress(previous, next)
             val nextDrop = tracked.mostRelevantDrop
-            val trackerSnap = if (tracker != null && !accountId.isNullOrBlank()) {
-                if (nextDrop != null && !nextDrop.isClaimed && !nextDrop.isClaimable) {
+            val channelId = tracked.channelId ?: activeChannelId
+            val channelLogin = tracked.channelLogin ?: activeChannelLogin
+            val isDropsPriority = tracker?.isDropsPriorityChannel(channelId, channelLogin) != false
+            val trackerSnap = if (tracker != null && !accountId.isNullOrBlank() && isDropsPriority) {
+                if (shouldReconcileDropAdvanceTracker(isDropsPriority = true, drop = nextDrop)) {
                     tracker.reconcileDropAdvanceProgress(
                         accountId = accountId,
-                        dropId = nextDrop.id,
+                        dropId = nextDrop!!.id,
                         currentMinutesWatched = nextDrop.currentMinutesWatched,
                     )
                 } else {
@@ -4982,7 +5029,7 @@ class ChatViewModel(
             } else {
                 null
             }
-            if (trackerSnap != null && nextDrop != null && trackerSnap.dropId == nextDrop.id) {
+            if (isDropsPriority && trackerSnap != null && nextDrop != null && trackerSnap.dropId == nextDrop.id) {
                 tracked.copy(
                     lastDropAdvanceAtElapsedMs = trackerSnap.lastAdvanceAtElapsedMs,
                     pingsSinceDropAdvance = maxOf(tracked.pingsSinceDropAdvance, trackerSnap.pingsSinceAdvance),
@@ -5022,7 +5069,12 @@ class ChatViewModel(
 
         val expectedSessionToken = predictionSessionToken
         val expectedAccountId = applicationContext.tokenPrefs().getString(C.USER_ID, null)
-        val initialAdvance = watchCreditTracker()?.currentDropAdvanceProgress(expectedAccountId)
+        val isInitialDropsPriority = watchCreditTracker()?.isDropsPriorityChannel(expectedChannelId, expectedChannelLogin) != false
+        val initialAdvance = if (isInitialDropsPriority) {
+            watchCreditTracker()?.currentDropAdvanceProgress(expectedAccountId)
+        } else {
+            null
+        }
         _dropsUiState.value = DropsUiState(
             channelId = expectedChannelId,
             channelLogin = expectedChannelLogin,
@@ -5042,6 +5094,7 @@ class ChatViewModel(
             var retainedSessionProgressAt = 0L
             var nextInventoryRefreshAt = 0L
             var forceInventoryRefresh = false
+            var isFirstPoll = true
             var inventoryFailureCount = 0
             var observedSessionGeneration = dropsSessionGeneration.get()
 
@@ -5104,8 +5157,21 @@ class ChatViewModel(
                         } else {
                             null
                         }
+                        val initialPoll = isFirstPoll
+                        isFirstPoll = false
                         val inventoryDeferred = if (shouldRefreshInventory) {
-                            async { dropsRepository.refreshInventory(force = forceInvNow) }
+                            async {
+                                if (forceInvNow) {
+                                    dropsRepository.refreshInventory(force = true)
+                                } else if (initialPoll) {
+                                    dropsRepository.refreshInventory(
+                                        force = false,
+                                        maxCacheAgeMillis = INITIAL_CHAT_DROPS_INVENTORY_CACHE_MILLIS,
+                                    )
+                                } else {
+                                    dropsRepository.refreshInventory(force = false)
+                                }
+                            }
                         } else {
                             null
                         }
@@ -6541,6 +6607,9 @@ class ChatViewModel(
                 loadChannelPoints(networkLibrary, gqlHeaders, channelLogin)
                 Log.d(WatchCreditTelemetry.LOG_TAG, "Hermes re-subscription healing watch-streak")
                 loadWatchStreak(networkLibrary, gqlHeaders, channelId)
+                if (!accountId.isNullOrBlank()) {
+                    dropsWakeEvents.trySend(Unit)
+                }
             }
         }
 
@@ -6888,7 +6957,7 @@ class ChatViewModel(
                 return
             }
             val eventType = message.optString("type").lowercase(Locale.US)
-            if (eventType == "drop-progress" && !dropsStreamLive) return
+            if (eventType == "drop-progress" && !isDropsCreditSessionLive()) return
             when (eventType) {
                 "drop-progress" -> {
                     GqlDropsParser.parseDropProgressMessage(message)?.let {
@@ -6944,9 +7013,9 @@ class ChatViewModel(
             val changed = dropsRepository.applyDropProgress(
                 update,
                 expectedUserId = accountId,
-                isStillCurrent = { isActiveWatchCreditSession() && dropsStreamLive },
+                isStillCurrent = { isActiveWatchCreditSession() && isDropsCreditSessionLive() },
             )
-            if (!isActiveWatchCreditSession() || !dropsStreamLive) return
+            if (!isActiveWatchCreditSession() || !isDropsCreditSessionLive()) return
             if (!changed) {
                 if (previous?.sessionOnly == true) {
                     updateDropsUiStateWithTracking { state ->
@@ -6980,10 +7049,14 @@ class ChatViewModel(
                 return
             }
 
-            if (!showDrops) return
-
             val required = update.requiredMinutesWatched ?: previous?.requiredMinutesWatched
             val isComplete = required != null && update.currentMinutesWatched >= required
+            if (!showDrops) {
+                if (isComplete && autoClaimDrops) {
+                    refreshDropsAfterEvent(confirmSessionDropId = update.dropId.takeIf { previous == null })
+                }
+                return
+            }
             updateDropsUiStateWithTracking { state ->
                 state.copy(
                     drops = state.drops.map { drop ->
@@ -7163,6 +7236,14 @@ class ChatViewModel(
                     activeChannelLogin == channelLogin &&
                     activeChannelId == channelId &&
                     applicationContext.tokenPrefs().getString(C.USER_ID, null) == accountId
+
+        private fun isDropsCreditSessionLive(): Boolean {
+            if (dropsStreamLive) return true
+            val tracker = watchCreditTracker() ?: return false
+            return tracker.activeMultiviewStreams.value.any { stream ->
+                tracker.statusForChannel(stream.channelId, stream.channelLogin)?.mode != WatchCreditStatusMode.OFFLINE
+            }
+        }
 
         private suspend fun refreshWatchCreditStreamId(reason: String): String? {
             if (!isLoggedIn || accountId.isNullOrBlank()) {
@@ -9008,6 +9089,7 @@ class ChatViewModel(
     companion object {
         private const val PICKER_WARM_DELAY_MILLIS = 2_000L
         private const val DROPS_POST_PING_RECONCILE_DELAY_MILLIS = 8_000L
+        private const val INITIAL_CHAT_DROPS_INVENTORY_CACHE_MILLIS = 5_000L
         private const val DROPS_FAST_REFRESH_MILLIS = 15_000L
         private const val DROPS_REFRESH_MILLIS = 60_000L
         private const val DROPS_SESSION_PROGRESS_STALE_MILLIS = DROPS_REFRESH_MILLIS * 2
