@@ -81,6 +81,48 @@ class WatchCreditTrackerTest {
     }
 
     @Test
+    fun selectSignedInMultiviewKeysForStatusesKeepsFirstTwoAndRecoversAfterResume() {
+        val allLive = mapOf(
+            "mv:id:1" to ChannelWatchCreditStatus(channelId = "1", channelLogin = "alpha", inMultiview = true, mode = WatchCreditStatusMode.COUNTING),
+            "mv:id:2" to ChannelWatchCreditStatus(channelId = "2", channelLogin = "bravo", inMultiview = true, mode = WatchCreditStatusMode.COUNTING),
+            "mv:id:3" to ChannelWatchCreditStatus(channelId = "3", channelLogin = "charlie", inMultiview = true, mode = WatchCreditStatusMode.COUNTING),
+            "mv:id:4" to ChannelWatchCreditStatus(channelId = "4", channelLogin = "delta", inMultiview = true, mode = WatchCreditStatusMode.COUNTING),
+        )
+        assertEquals(
+            setOf("id:1", "id:2"),
+            WatchCreditTracker.selectSignedInMultiviewKeysForStatuses(
+                streams = streams,
+                statuses = allLive,
+                dropsFocusKey = null,
+            ),
+        )
+
+        val firstPaused = allLive + (
+            "mv:id:1" to ChannelWatchCreditStatus(channelId = "1", channelLogin = "alpha", inMultiview = true, mode = WatchCreditStatusMode.PAUSED_USER)
+        )
+        assertEquals(
+            setOf("id:2", "id:3"),
+            WatchCreditTracker.selectSignedInMultiviewKeysForStatuses(
+                streams = streams,
+                statuses = firstPaused,
+                dropsFocusKey = null,
+            ),
+        )
+
+        val firstRecovered = firstPaused + (
+            "mv:id:1" to ChannelWatchCreditStatus(channelId = "1", channelLogin = "alpha", inMultiview = true, mode = WatchCreditStatusMode.STARTING)
+        )
+        assertEquals(
+            setOf("id:1", "id:2"),
+            WatchCreditTracker.selectSignedInMultiviewKeysForStatuses(
+                streams = streams,
+                statuses = firstRecovered,
+                dropsFocusKey = null,
+            ),
+        )
+    }
+
+    @Test
     fun pausedOrUnavailablePriorityStreamAllowsNextOrderedStreamIntoCap() {
         val eligible = WatchCreditTracker.selectEligibleMultiviewKeys(
             streams = streams,

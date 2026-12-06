@@ -541,17 +541,18 @@ class MultiviewViewModel(
         val activeCandidateKeys = streamsSnapshot.mapNotNullTo(linkedSetOf()) { stream ->
             val status = watchCreditTracker?.statusForChannel(stream.channelId, stream.channelLogin)
             val inactive = status != null && status.inMultiview && (
-                status.mode == WatchCreditStatusMode.OFFLINE ||
-                    status.mode == WatchCreditStatusMode.PAUSED_USER ||
-                    status.mode == WatchCreditStatusMode.PAUSED_REWIND ||
+                !WatchCreditTracker.isStatusCandidateForSignedInSlot(status.mode) ||
                     (excludeMissingStreamId && status.mode == WatchCreditStatusMode.MISSING_STREAM_ID)
                 )
             if (inactive) {
                 null
             } else {
                 WatchCreditTracker.channelFocusKey(
-                    status?.channelId ?: stream.channelId,
-                    status?.channelLogin ?: stream.channelLogin,
+                    stream.channelId,
+                    stream.channelLogin,
+                ) ?: WatchCreditTracker.channelFocusKey(
+                    status?.channelId,
+                    status?.channelLogin,
                 )
             }
         }
@@ -762,6 +763,9 @@ class MultiviewViewModel(
 
     fun isDropsPriorityChannel(stream: Stream): Boolean =
         watchCreditTracker?.isDropsPriorityChannel(stream.channelId, stream.channelLogin) ?: false
+
+    fun isSignedInMultiviewChannel(stream: Stream): Boolean =
+        watchCreditTracker?.isSignedInMultiviewChannel(stream.channelId, stream.channelLogin) ?: true
 
     fun selectDropsPriorityChannel(stream: Stream) {
         val status = watchCreditTracker?.statusForChannel(stream.channelId, stream.channelLogin)

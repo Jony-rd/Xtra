@@ -67,6 +67,7 @@ data class ChannelWatchCreditStatus(
     val isMuted: Boolean = false,
     val inMultiview: Boolean = false,
     val isDropsPriority: Boolean = true,
+    val isSignedInView: Boolean = true,
     val minutesLogged: Int = 0,
     val consecutiveOkPings: Int = 0,
     val consecutiveFailedPings: Int = 0,
@@ -623,12 +624,9 @@ class WatchCreditTracker(
 
         val validMvKeys = streams.map { channelKey(it.channelId, it.channelLogin, inMultiview = true) }.toSet()
         _channelStatuses.update { map ->
-            map.filterKeys { !it.startsWith("mv:") || it in validMvKeys }
-                .mapValues { (k, v) ->
-                    if (k.startsWith("mv:")) {
-                        v.copy(isDropsPriority = isDropsPriorityChannel(v.channelId, v.channelLogin))
-                    } else v
-                }
+            applyMultiviewPriorityAndSignedInFlags(
+                map.filterKeys { !it.startsWith("mv:") || it in validMvKeys },
+            )
         }
         handlePrimaryPlaybackChanged(primaryPlaybackWatchState.state.value)
         notifyMultiviewEligibilityChanged()
@@ -669,14 +667,43 @@ class WatchCreditTracker(
         }
     }
 
-    private fun refreshMultiviewPriorityFlags() {
-        _channelStatuses.update { map ->
-            map.mapValues { (k, v) ->
-                if (k.startsWith("mv:")) {
-                    v.copy(isDropsPriority = isDropsPriorityChannel(v.channelId, v.channelLogin))
-                } else v
+    private fun applyMultiviewPriorityAndSignedInFlags(
+        map: Map<String, ChannelWatchCreditStatus>,
+    ): Map<String, ChannelWatchCreditStatus> {
+        val mvStreams = _activeMultiviewStreams.value
+        val signedInKeys = selectSignedInMultiviewKeysForStatuses(
+            streams = mvStreams,
+            statuses = map,
+            dropsFocusKey = _focusedDropsChannelKey.value,
+        )
+        return map.mapValues { (k, v) ->
+            if (!k.startsWith("mv:")) {
+                v
+            } else {
+                val priority = isDropsPriorityChannel(v.channelId, v.channelLogin)
+                val signedIn = signedInKeys.any { matchesChannelKey(it, v.channelId, v.channelLogin) }
+                if (v.isDropsPriority == priority && v.isSignedInView == signedIn) {
+                    v
+                } else {
+                    v.copy(isDropsPriority = priority, isSignedInView = signedIn)
+                }
             }
         }
+    }
+
+    private fun refreshMultiviewPriorityFlags() {
+        _channelStatuses.update(::applyMultiviewPriorityAndSignedInFlags)
+    }
+
+    fun isSignedInMultiviewChannel(channelId: String?, channelLogin: String?): Boolean {
+        val mvStreams = _activeMultiviewStreams.value
+        if (mvStreams.isEmpty()) return true
+        val signedInKeys = selectSignedInMultiviewKeysForStatuses(
+            streams = mvStreams,
+            statuses = _channelStatuses.value,
+            dropsFocusKey = _focusedDropsChannelKey.value,
+        )
+        return signedInKeys.any { matchesChannelKey(it, channelId, channelLogin) }
     }
 
     fun isDropsPriorityChannel(channelId: String?, channelLogin: String?): Boolean {
@@ -731,7 +758,11 @@ class WatchCreditTracker(
     ) {
         val key = channelKey(channelId, channelLogin, inMultiview = true)
         val priority = isDropsPriorityChannel(channelId, channelLogin)
+        var signedInAssignmentChanged = false
         _channelStatuses.update { current ->
+            val mvStreams = _activeMultiviewStreams.value
+            val dropsFocus = _focusedDropsChannelKey.value
+            val prevSignedIn = selectSignedInMultiviewKeysForStatuses(mvStreams, current, dropsFocus)
             val existing = current[key]
             val effectiveMode = if (mode == WatchCreditStatusMode.COUNTING && existing?.lastPingSuccess == false) {
                 WatchCreditStatusMode.PING_FAILED
@@ -766,7 +797,13 @@ class WatchCreditTracker(
                 gameId = gameId ?: existing?.gameId,
                 gameName = gameName ?: existing?.gameName,
             )
-            current + (key to updated)
+            val nextMap = applyMultiviewPriorityAndSignedInFlags(current + (key to updated))
+            val nextSignedIn = selectSignedInMultiviewKeysForStatuses(mvStreams, nextMap, dropsFocus)
+            signedInAssignmentChanged = prevSignedIn != nextSignedIn
+            nextMap
+        }
+        if (signedInAssignmentChanged) {
+            notifyMultiviewEligibilityChanged()
         }
     }
 
@@ -806,7 +843,7 @@ class WatchCreditTracker(
                 lastPingSuccess = result.success,
                 lastPingError = result.errorReason,
             )
-            current + (key to updated)
+            applyMultiviewPriorityAndSignedInFlags(current + (key to updated))
         }
     }
 
@@ -1033,6 +1070,31 @@ class WatchCreditTracker(
                 if (selected.size >= maxAllowed) break
             }
             return selected
+        }
+
+        internal fun isStatusCandidateForSignedInSlot(mode: WatchCreditStatusMode): Boolean =
+            mode != WatchCreditStatusMode.OFFLINE &&
+                mode != WatchCreditStatusMode.PAUSED_USER &&
+                mode != WatchCreditStatusMode.PAUSED_REWIND
+
+        internal fun selectSignedInMultiviewKeysForStatuses(
+            streams: List<Stream>,
+            statuses: Map<String, ChannelWatchCreditStatus>,
+            dropsFocusKey: String?,
+        ): Set<String> {
+            if (streams.isEmpty()) return emptySet()
+            val candidateChannelKeys = streams.mapNotNullTo(linkedSetOf()) { stream ->
+                val key = focusKey(stream.channelId, stream.channelLogin) ?: return@mapNotNullTo null
+                val status = statuses.values.firstOrNull {
+                    it.inMultiview && matchesChannel(it.channelId, it.channelLogin, stream.channelId, stream.channelLogin)
+                }
+                if (status == null || isStatusCandidateForSignedInSlot(status.mode)) key else null
+            }
+            return selectSignedInMultiviewKeys(
+                streams = streams,
+                dropsFocusKey = dropsFocusKey,
+                candidateChannelKeys = candidateChannelKeys,
+            )
         }
 
         internal fun selectSignedInMultiviewKeys(

@@ -4868,17 +4868,20 @@ class ChatViewModel(
             mvStreams.forEach { if (it !== priorityStream) add(it) }
         }
         val activeLogins = orderedActiveStreams
-            .filter { stream ->
-                activeStatuses.any {
+            .mapNotNull { stream ->
+                val matchingStatus = activeStatuses.firstOrNull {
                     WatchCreditTracker.matchesChannel(
                         it.channelId,
                         it.channelLogin,
                         stream.channelId,
                         stream.channelLogin,
                     )
-                }
+                } ?: return@mapNotNull null
+                val rawName = stream.channelLogin?.takeIf(String::isNotBlank)
+                    ?: stream.channelName?.takeIf(String::isNotBlank)
+                    ?: return@mapNotNull null
+                if (matchingStatus.isSignedInView) rawName else "$rawName(G)"
             }
-            .mapNotNull { it.channelLogin?.takeIf(String::isNotBlank) ?: it.channelName?.takeIf(String::isNotBlank) }
             .distinct()
             .joinToString(", ")
             .takeIf(String::isNotBlank)

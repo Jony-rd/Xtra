@@ -1800,32 +1800,40 @@ object MultiviewStreamDeckDialog {
         healthUpdaters[identity] = { health ->
             val credit = ui.viewModel.watchCreditStatus(stream)
             val isDropsTarget = credit?.isDropsPriority ?: ui.viewModel.isDropsPriorityChannel(stream)
+            val isSignedInView = isDropsTarget || (credit?.isSignedInView ?: ui.viewModel.isSignedInMultiviewChannel(stream))
+            val isGuestView = !isDropsTarget && !isSignedInView
             val (watchLabel, watchTextHex, watchStrokeHex, watchFillHex) = when (credit?.mode) {
-                WatchCreditStatusMode.COUNTING -> if (isDropsTarget) {
-                    arrayOf("✓★", "#4ADE80", "#CCC084FC", "#80051F10")
-                } else {
-                    arrayOf("✓", "#4ADE80", "#9922C55E", "#80051F10")
+                WatchCreditStatusMode.COUNTING -> when {
+                    isDropsTarget -> arrayOf("✓★", "#4ADE80", "#CCC084FC", "#80051F10")
+                    isSignedInView -> arrayOf("✓", "#4ADE80", "#9922C55E", "#80051F10")
+                    else -> arrayOf("G✓", "#7DD3FC", "#8838BDF8", "#80061826")
                 }
-                WatchCreditStatusMode.STARTING, null -> arrayOf(
-                    if (isDropsTarget) "~★" else "~",
-                    "#FCD34D",
-                    "#B3F59E0B",
-                    "#80221604",
-                )
-                WatchCreditStatusMode.MISSING_STREAM_ID -> arrayOf(
-                    if (isDropsTarget) "…★" else "…",
-                    "#FCD34D",
-                    "#B3F59E0B",
-                    "#80221604",
-                )
+                WatchCreditStatusMode.STARTING, null -> when {
+                    isDropsTarget -> arrayOf("~★", "#FCD34D", "#B3F59E0B", "#80221604")
+                    isSignedInView -> arrayOf("~", "#FCD34D", "#B3F59E0B", "#80221604")
+                    else -> arrayOf("G~", "#93C5FD", "#8838BDF8", "#80061826")
+                }
+                WatchCreditStatusMode.MISSING_STREAM_ID -> when {
+                    isDropsTarget -> arrayOf("…★", "#FCD34D", "#B3F59E0B", "#80221604")
+                    isSignedInView -> arrayOf("…", "#FCD34D", "#B3F59E0B", "#80221604")
+                    else -> arrayOf("G…", "#93C5FD", "#8838BDF8", "#80061826")
+                }
                 WatchCreditStatusMode.PAUSED_CAP, WatchCreditStatusMode.PAUSED_USER, WatchCreditStatusMode.PAUSED_REWIND -> arrayOf(
-                    if (isDropsTarget) "⏸★" else "⏸",
+                    when {
+                        isDropsTarget -> "⏸★"
+                        isGuestView -> "G⏸"
+                        else -> "⏸"
+                    },
                     "#94A3B8",
                     "#7764748B",
                     "#800E1322",
                 )
                 WatchCreditStatusMode.PING_FAILED, WatchCreditStatusMode.OFFLINE, WatchCreditStatusMode.NO_AUTH -> arrayOf(
-                    if (isDropsTarget) "!★" else "!",
+                    when {
+                        isDropsTarget -> "!★"
+                        isGuestView -> "G!"
+                        else -> "!"
+                    },
                     "#FF7096",
                     "#CCFF2E63",
                     "#80260612",
@@ -1836,9 +1844,13 @@ object MultiviewStreamDeckDialog {
                 credit?.mode == WatchCreditStatusMode.PAUSED_CAP ->
                     "Paused while other streams count. Tap to make this stream Drops priority."
                 credit?.mode == WatchCreditStatusMode.COUNTING && isDropsTarget ->
-                    "Twitch counting watch credit and Drops priority. Tap to turn star off."
+                    "Twitch counting watch credit and Drops priority on your account. Tap to turn star off."
+                credit?.mode == WatchCreditStatusMode.COUNTING && isSignedInView ->
+                    "Twitch counting watch credit on your account. Tap to use for Drops."
                 credit?.mode == WatchCreditStatusMode.COUNTING ->
-                    "Twitch counting watch credit. Tap to use for Drops."
+                    "Guest view counting for this streamer. Tap to use for Drops."
+                isGuestView ->
+                    "Guest view slot. Tap to select stream for Drops priority."
                 else ->
                     "Tap to select stream for Drops priority"
             }
