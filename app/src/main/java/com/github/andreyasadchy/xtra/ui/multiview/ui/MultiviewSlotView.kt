@@ -88,6 +88,8 @@ class MultiviewSlotView(context: Context) : FrameLayout(context) {
      * null and behaves exactly as before (unchanged tap/double-tap/long-press).
      */
     internal var swipeController: PlayerSwipeGestureController? = null
+    internal var useLocalSwipeBounds: Boolean = false
+    private var activeSwipeLocal: Boolean = false
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
     init {
@@ -133,13 +135,26 @@ class MultiviewSlotView(context: Context) : FrameLayout(context) {
         binding.playerView.setOnTouchListener { _, event ->
             val swipe = swipeController
             if (swipe != null) {
-                val gridEvent = MotionEvent.obtain(event).apply {
-                    offsetLocation(this@MultiviewSlotView.left.toFloat(), this@MultiviewSlotView.top.toFloat())
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    activeSwipeLocal = useLocalSwipeBounds
+                }
+                val swipeEvent = if (activeSwipeLocal) {
+                    MotionEvent.obtain(event)
+                } else {
+                    MotionEvent.obtain(event).apply {
+                        offsetLocation(this@MultiviewSlotView.left.toFloat(), this@MultiviewSlotView.top.toFloat())
+                    }
                 }
                 try {
-                    when (gridEvent.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> swipe.begin(gridEvent, canHandle = true, interactionLocked = false)
-                        MotionEvent.ACTION_MOVE -> when (swipe.onMove(gridEvent, touchSlop)) {
+                    when (swipeEvent.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> swipe.begin(
+                            swipeEvent,
+                            canHandle = true,
+                            interactionLocked = false,
+                            boundsWidth = if (activeSwipeLocal) this@MultiviewSlotView.width else -1,
+                            boundsHeight = if (activeSwipeLocal) this@MultiviewSlotView.height else -1,
+                        )
+                        MotionEvent.ACTION_MOVE -> when (swipe.onMove(swipeEvent, touchSlop)) {
                             SwipeMoveResult.STARTED -> {
                                 val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
                                 gestureDetector.onTouchEvent(cancel)
@@ -151,12 +166,20 @@ class MultiviewSlotView(context: Context) : FrameLayout(context) {
                             }
                             SwipeMoveResult.NONE, SwipeMoveResult.REJECTED -> Unit
                         }
-                        MotionEvent.ACTION_UP -> if (swipe.onUp(gridEvent)) return@setOnTouchListener true
-                        MotionEvent.ACTION_CANCEL -> if (swipe.onCancel()) return@setOnTouchListener true
+                        MotionEvent.ACTION_UP -> {
+                            val handled = swipe.onUp(swipeEvent)
+                            activeSwipeLocal = false
+                            if (handled) return@setOnTouchListener true
+                        }
+                        MotionEvent.ACTION_CANCEL -> {
+                            val handled = swipe.onCancel()
+                            activeSwipeLocal = false
+                            if (handled) return@setOnTouchListener true
+                        }
                     }
                     if (swipe.shouldConsumeCurrentSequence) return@setOnTouchListener true
                 } finally {
-                    gridEvent.recycle()
+                    swipeEvent.recycle()
                 }
             }
             gestureDetector.onTouchEvent(event)

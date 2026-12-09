@@ -608,6 +608,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
 
         placements.forEachIndexed { index, placement ->
             val slotView = slotViews[placement.identity] ?: return@forEachIndexed
+            slotView.useLocalSwipeBounds = placement.identity == firstIdentity
 
             var left = (placement.left * parentWidth).roundToInt()
             var top = (placement.top * parentHeight).roundToInt()
@@ -1060,14 +1061,17 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
 
     private fun moveControlsToVideo() {
         val targetHeight = dp(56)
-        if (binding.controlsOverlay.parent !== binding.multiviewContent) {
+        if (binding.controlsOverlay.parent !== binding.multiviewScreenRoot) {
             (binding.controlsOverlay.parent as? ViewGroup)?.removeView(binding.controlsOverlay)
-            binding.multiviewContent.addView(
+            val insertIndex = binding.multiviewScreenRoot.indexOfChild(binding.streamDeckHost)
+                .takeIf { it >= 0 } ?: binding.multiviewScreenRoot.childCount
+            binding.multiviewScreenRoot.addView(
                 binding.controlsOverlay,
+                insertIndex,
                 FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     targetHeight,
-                    Gravity.BOTTOM or Gravity.START,
+                    Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
                 ),
             )
             binding.controlsOverlay.background =
@@ -1088,14 +1092,15 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     private fun positionVideoToolbar() {
         val targetHeight = dp(56)
         val margin = dp(8)
-        val targetGravity = Gravity.BOTTOM or Gravity.START
+        val bottomMargin = margin + lastImeBottom
+        val targetGravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         val existing = binding.controlsOverlay.layoutParams as? FrameLayout.LayoutParams
         if (existing != null &&
             existing.width == ViewGroup.LayoutParams.WRAP_CONTENT &&
             existing.height == targetHeight &&
             existing.gravity == targetGravity &&
-            existing.leftMargin == margin &&
-            existing.bottomMargin == margin &&
+            existing.leftMargin == 0 &&
+            existing.bottomMargin == bottomMargin &&
             existing.topMargin == 0 &&
             existing.rightMargin == 0
         ) {
@@ -1106,7 +1111,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             targetHeight,
             targetGravity,
         ).apply {
-            setMargins(margin, 0, 0, margin)
+            setMargins(0, 0, 0, bottomMargin)
         }
     }
 

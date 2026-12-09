@@ -246,7 +246,13 @@ internal class PlayerSwipeGestureController(
         preferences.registerOnSharedPreferenceChangeListener(this)
     }
 
-    fun begin(event: MotionEvent, canHandle: Boolean, interactionLocked: Boolean): Boolean {
+    fun begin(
+        event: MotionEvent,
+        canHandle: Boolean,
+        interactionLocked: Boolean,
+        boundsWidth: Int = host.width,
+        boundsHeight: Int = host.height,
+    ): Boolean {
         clearGesture(hide = false)
         try { feedback.bringToFront() } catch (e: Exception) {}
         if (!canHandle) return false
@@ -255,7 +261,9 @@ internal class PlayerSwipeGestureController(
         if (!settings.enabled || !settings.isAvailableIn(context.resources.configuration.orientation) ||
             (interactionLocked && settings.ignoreWhenLocked)
         ) return false
-        val action = settings.actionAt(event.x, event.y, host.width, host.height)
+        val targetWidth = boundsWidth.takeIf { it > 0 } ?: host.width
+        val targetHeight = boundsHeight.takeIf { it > 0 } ?: host.height
+        val action = settings.actionAt(event.x, event.y, targetWidth, targetHeight)
         if (action == SwipeControlAction.OFF) return false
         val value = when (action) {
             SwipeControlAction.BRIGHTNESS -> brightness.currentBrightness(window)
@@ -268,7 +276,7 @@ internal class PlayerSwipeGestureController(
         candidateSettings = settings
         startX = event.x
         startY = event.y
-        startHeight = host.height.coerceAtLeast(1)
+        startHeight = targetHeight.coerceAtLeast(1)
         startValue = value
         currentValue = Float.NaN
         startVolumePercent = (value * 100f).roundToInt().coerceIn(0, 100)
