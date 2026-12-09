@@ -726,6 +726,7 @@ abstract class Media3PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFr
                         waiting to image
                     }.collectLatest { (waiting, image) ->
                         if (waiting) {
+                            updateKeepScreenOn()
                             binding.streamOfflineImage.isVisible = true
                             binding.bufferingIndicator.isVisible = false
                             requireContext().imageLoader.enqueue(
@@ -798,17 +799,28 @@ abstract class Media3PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFr
             val ignoreCutouts = requireContext().prefs().getBoolean(C.UI_DRAW_BEHIND_CUTOUTS, false)
             val cornerPadding = requireContext().prefs().getBoolean(C.PLAYER_ROUNDED_CORNER_PADDING, false)
             ViewCompat.setOnApplyWindowInsetsListener(view) { _, windowInsets ->
+                val keyboardWasShown = isKeyboardShown
                 updateKeyboardState(windowInsets)
                 val insets = if (!isPortrait && ignoreCutouts) {
                     windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
                 } else {
                     windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime() or WindowInsetsCompat.Type.displayCutout())
                 }
+                val landscapeStreamImeBottom = if (
+                    videoType == STREAM && !isPortrait && !requireContext().isTelevision() &&
+                    windowInsets.isVisible(WindowInsetsCompat.Type.ime())
+                ) {
+                    windowInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                } else {
+                    0
+                }
+                // Shrink the whole landscape player area above the IME; the chat pane must not apply it again.
                 if (isPortrait) {
                     slidingLayout.updatePadding(
                         left = 0,
                         top = if (isMaximized) 0 else insets.top,
                         right = 0,
+                        bottom = 0,
                     )
                 } else {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && cornerPadding) {
@@ -820,21 +832,46 @@ abstract class Media3PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFr
                         val leftRadius = max(topLeft?.radius ?: 0, bottomLeft?.radius ?: 0)
                         val rightRadius = max(topRight?.radius ?: 0, bottomRight?.radius ?: 0)
                         if (ignoreCutouts) {
-                            slidingLayout.updatePadding(left = leftRadius, top = 0, right = rightRadius)
+                            slidingLayout.updatePadding(
+                                left = leftRadius,
+                                top = 0,
+                                right = rightRadius,
+                                bottom = landscapeStreamImeBottom,
+                            )
                         } else {
                             val cutoutInsets = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
-                            slidingLayout.updatePadding(left = max(cutoutInsets.left, leftRadius), top = 0, right = max(cutoutInsets.right, rightRadius))
+                            slidingLayout.updatePadding(
+                                left = max(cutoutInsets.left, leftRadius),
+                                top = 0,
+                                right = max(cutoutInsets.right, rightRadius),
+                                bottom = landscapeStreamImeBottom,
+                            )
                         }
                     } else {
                         if (ignoreCutouts) {
-                            slidingLayout.updatePadding(left = 0, top = 0, right = 0)
+                            slidingLayout.updatePadding(left = 0, top = 0, right = 0, bottom = landscapeStreamImeBottom)
                         } else {
                             val cutoutInsets = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
-                            slidingLayout.updatePadding(left = cutoutInsets.left, top = 0, right = cutoutInsets.right)
+                            slidingLayout.updatePadding(
+                                left = cutoutInsets.left,
+                                top = 0,
+                                right = cutoutInsets.right,
+                                bottom = landscapeStreamImeBottom,
+                            )
                         }
                     }
                 }
-                chatLayout.updatePadding(bottom = insets.bottom)
+                chatLayout.updatePadding(bottom = if (landscapeStreamImeBottom > 0) 0 else insets.bottom)
+                if (
+                    keyboardWasShown != isKeyboardShown && isMaximized && !isPortrait && isChatOpen &&
+                    phoneChatOverlayEnabled(requireContext())
+                ) {
+                    slidingLayout.doOnLayout {
+                        if (isAdded && _binding != null && isMaximized && !isPortrait && isChatOpen) {
+                            applyPhoneChatPresentation(true)
+                        }
+                    }
+                }
                 WindowInsetsCompat.CONSUMED
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && requireActivity().packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
@@ -2094,7 +2131,7 @@ abstract class Media3PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFr
                     marginEnd = 0
                 }
                 if (isMaximized) {
-                    setChatLayoutVisibility(View.VISIBLE)
+                    setChatLayoutVisibility(if (isChatOpen) View.VISIBLE else View.GONE)
                 } else {
                     setChatLayoutVisibility(View.GONE)
                     val (minimizedScaleX, minimizedScaleY) = getScaleValues()
@@ -3446,6 +3483,7 @@ abstract class Media3PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFr
         if (videoType != STREAM || isLiveRewindActiveOrSwitching()) return
         clearPlayerError()
         viewModel.waitingForLiveStream.value = true
+        updateKeepScreenOn()
         binding.streamOfflineImage.isVisible = true
         binding.bufferingIndicator.isVisible = false
         viewModel.loadStreamOfflineImage(
@@ -3456,7 +3494,16 @@ abstract class Media3PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFr
 
     protected fun clearOfflineStream() {
         viewModel.waitingForLiveStream.value = false
+        updateKeepScreenOn()
         binding.streamOfflineImage.isVisible = false
+    }
+
+    protected open fun isPlayerPlaying(): Boolean = false
+
+    protected fun updateKeepScreenOn(isPlaying: Boolean = isPlayerPlaying()) {
+        if (!isAdded || view == null) return
+        requireView().keepScreenOn = (isPlaying && canEnterPictureInPicture()) ||
+            (videoType == STREAM && viewModel.waitingForLiveStream.value)
     }
 
     protected fun showPlayerError(@StringRes message: Int, retry: (() -> Unit)? = null) {
@@ -5334,7 +5381,7 @@ abstract class Media3PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFr
             refreshPlayerHudLayout()
             if (isPortrait) {
                 hideStatusBar()
-                setChatLayoutVisibility(View.VISIBLE)
+                setChatLayoutVisibility(if (isChatOpen) View.VISIBLE else View.GONE)
             } else {
                 hideStatusBar()
                 if (isChatOpen) {

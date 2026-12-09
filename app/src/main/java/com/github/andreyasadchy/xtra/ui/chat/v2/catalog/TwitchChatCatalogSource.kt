@@ -302,7 +302,7 @@ class TwitchChatCatalogSource(
                 // Personal emotes are optional. A missing or slow entitlement query must not
                 // block or stall global/channel scopes on cold channels.
                 scopeUpdate(channel = true, emptyValue = emptyMap()) {
-                    withTimeoutOrNull(10_000L) {
+                    withTimeoutOrNull(4_000L) {
                         val entitledSetIds = playerRepository.loadSTVEntitledEmoteSetIds(network, accountId)
                         loadedPersonalSetIds = entitledSetIds.toSet()
                         supervisorScope {

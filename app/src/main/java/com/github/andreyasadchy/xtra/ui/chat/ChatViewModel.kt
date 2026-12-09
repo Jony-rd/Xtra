@@ -122,9 +122,10 @@ import com.github.andreyasadchy.xtra.util.watch.WatchCreditTelemetry
 import com.github.andreyasadchy.xtra.util.watch.WatchCreditTracker
 import kotlinx.coroutines.cancel
 import com.github.andreyasadchy.xtra.util.tokenPrefs
-import com.github.andreyasadchy.xtra.ui.chat.v2.catalog.ChatEmoteScope
-import com.github.andreyasadchy.xtra.ui.chat.v2.catalog.ChatCatalogSnapshot
 import com.github.andreyasadchy.xtra.ui.chat.v2.catalog.ChatAssetProvider
+import com.github.andreyasadchy.xtra.ui.chat.v2.catalog.ChatCatalogEmote
+import com.github.andreyasadchy.xtra.ui.chat.v2.catalog.ChatCatalogSnapshot
+import com.github.andreyasadchy.xtra.ui.chat.v2.catalog.ChatEmoteScope
 import com.github.andreyasadchy.xtra.ui.chat.v2.catalog.viewerSendableValues
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatCommunityGift
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatMessage as V2ChatMessage
@@ -4428,6 +4429,8 @@ class ChatViewModel(
         return matchingFavorites(emote).isNotEmpty()
     }
 
+    fun isFavorite(emote: ChatCatalogEmote): Boolean = isFavorite(toPickerEmote(emote))
+
     fun removeFavorite(emote: Emote): Boolean? {
         val key = emote.favoriteKey() ?: return null
         val keys = matchingFavorites(emote).mapNotNull { it.key() }.ifEmpty { listOf(key) }
@@ -4440,6 +4443,8 @@ class ChatViewModel(
         }
         return true
     }
+
+    fun removeFavorite(emote: ChatCatalogEmote): Boolean? = removeFavorite(toPickerEmote(emote))
 
     fun toggleFavorite(emote: Emote): Boolean? {
         val key = emote.favoriteKey() ?: return null
@@ -4466,6 +4471,8 @@ class ChatViewModel(
         }
         return adding
     }
+
+    fun toggleFavorite(emote: ChatCatalogEmote): Boolean? = toggleFavorite(toPickerEmote(emote))
 
     /**
      * Stored favorites for [emote], including the rows whose saved id or provider no longer

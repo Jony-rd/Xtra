@@ -79,7 +79,7 @@ class ChatCatalogRefreshGate(
     }
 
     private companion object {
-        const val DEFAULT_COOLDOWN_MS = 10 * 60 * 1000L
+        const val DEFAULT_COOLDOWN_MS = 2 * 60 * 1000L
         const val MAX_TRACKED_CHANNELS = 128
     }
 }

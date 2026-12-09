@@ -374,8 +374,8 @@ class XtraModule(private val application: Application) {
     }
     val okHttpClient = lazy {
         val dispatcher = okhttp3.Dispatcher().apply {
-            maxRequests = 64
-            maxRequestsPerHost = 16
+            maxRequests = 96
+            maxRequestsPerHost = 24
         }
         OkHttpClient.Builder().apply {
             dispatcher(dispatcher)
@@ -883,9 +883,10 @@ class XtraModule(private val application: Application) {
         ChatAssetRepository(
             scope = (application as XtraApp).applicationScope,
             loader = chatAssetLoader,
-            maxEntries = 1024,
-            maxConcurrentLoads = 10,
+            maxEntries = 1536,
+            maxConcurrentLoads = 20,
             isBulkAsset = { key -> Twemoji.isAsset(key) },
+            maxQueuedPrefetch = 64,
             isPriorityAsset = { key -> isPriorityBadgeAsset(key.value) },
             maxPriorityEntries = 512,
             maxConcurrentPriorityLoads = 6,

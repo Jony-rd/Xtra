@@ -574,6 +574,7 @@ class ChatV2RendererController(
             previousTailId = latestMessages.lastOrNull()?.id
             committedPublication = preparedPublication
             warmBadgeAssets(preparedPublication.catalog, rows)
+            warmRecentEmoteAssets(rows)
             ChatRenderDiagnostics.recordPublication(
                 messageCount = latestMessages.size,
                 changed = compiled.result.messagesChanged,
@@ -934,10 +935,39 @@ class ChatV2RendererController(
         }
     }
 
+    private fun warmRecentEmoteAssets(rows: List<ChatRowUiModel>) {
+        if (rows.isEmpty()) return
+        val keys = LinkedHashSet<ChatAssetKey>()
+        for (index in rows.lastIndex downTo 0) {
+            val row = rows[index]
+            for (piece in row.pieces) {
+                val asset = when (piece) {
+                    is ChatPiece.Emote -> piece.asset
+                    is ChatPiece.Cheermote -> piece.asset
+                    else -> null
+                } ?: continue
+                if (asset.key.value.startsWith("http", ignoreCase = true)) {
+                    keys += asset.key
+                }
+                asset.overlays.forEach { overlay ->
+                    if (overlay.key.value.startsWith("http", ignoreCase = true)) {
+                        keys += overlay.key
+                    }
+                }
+                if (keys.size >= MAX_RECENT_EMOTE_WARM) break
+            }
+            if (keys.size >= MAX_RECENT_EMOTE_WARM) break
+        }
+        if (keys.isNotEmpty()) {
+            assets.prefetch(keys)
+        }
+    }
+
     private companion object {
         private const val EXTERNAL_SESSION_GENERATION = Long.MIN_VALUE
         private const val MAX_CATALOG_BADGE_WARM = 96
         private const val MAX_STV_BADGE_WARM = 48
+        private const val MAX_RECENT_EMOTE_WARM = 48
         private val PRIORITY_BADGE_SET_IDS = setOf(
             "subscriber",
             "bits",
