@@ -32,6 +32,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -51,8 +52,12 @@ class LiveNotificationNotifier(private val context: Context) {
         var delivered = 0
         var firstError: Throwable? = null
         val deliveredEvents = mutableListOf<NotificationEvent>()
-        events.forEach { event ->
+        events.forEachIndexed { index, event ->
             try {
+                if (index > 0) {
+                    // Space burst live alerts so Android/OEM SystemUI does not suppress heads-up popups.
+                    delay(HEADS_UP_BURST_SPACING_MS)
+                }
                 synchronized(notificationLock) {
                     notificationManager.notify(liveNotificationTag(event), notificationId(event), buildNotification(event))
                 }
@@ -111,7 +116,7 @@ class LiveNotificationNotifier(private val context: Context) {
                 NotificationChannel(
                     liveChannelId,
                     ContextCompat.getString(context, R.string.notification_live_channel_title),
-                    NotificationManager.IMPORTANCE_DEFAULT,
+                    NotificationManager.IMPORTANCE_HIGH,
                 )
             )
         }
@@ -163,6 +168,11 @@ class LiveNotificationNotifier(private val context: Context) {
         setSmallIcon(R.drawable.notification_icon)
         effectiveLargeIcon?.let(::setLargeIcon)
         setWhen(event.startedAt)
+        setPriority(NotificationCompat.PRIORITY_HIGH)
+        setCategory(NotificationCompat.CATEGORY_SOCIAL)
+        if (!onlyAlertOnce) {
+            setDefaults(NotificationCompat.DEFAULT_ALL)
+        }
         setAutoCancel(true)
         if (onlyAlertOnce) {
             setOnlyAlertOnce(true)
@@ -294,6 +304,7 @@ class LiveNotificationNotifier(private val context: Context) {
 
     companion object {
         private const val SUMMARY_NOTIFICATION_ID = 0
+        private const val HEADS_UP_BURST_SPACING_MS = 1_200L
         private const val NOTIFICATION_EVENT_ID_EXTRA =
             "com.github.andreyasadchy.xtra.live_notification_event_id"
         private val notificationLock = Any()

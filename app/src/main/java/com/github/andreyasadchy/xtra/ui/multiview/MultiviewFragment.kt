@@ -69,6 +69,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     private val controlsHandler = Handler(Looper.getMainLooper())
     private val hideControls = Runnable {
         if (controlsLockCount > 0) return@Runnable
+        if (_binding?.controlsOverlay?.parent === _binding?.chatHeader) return@Runnable
         setControlsOverlayVisible(false)
         slotViews.values.forEach { it.setControlsVisible(false) }
     }
@@ -1053,6 +1054,8 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             binding.backButton.layoutParams = backLp
         }
         setToolbarButtonSize(CHAT_HEADER_DP)
+        controlsHandler.removeCallbacks(hideControls)
+        setControlsOverlayVisible(true)
     }
 
     private fun moveControlsToVideo() {
