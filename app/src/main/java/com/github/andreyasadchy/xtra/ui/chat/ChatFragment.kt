@@ -117,7 +117,6 @@ import com.github.andreyasadchy.xtra.ui.chat.v2.recommendations.EmoteRecommendat
 import com.github.andreyasadchy.xtra.ui.chat.v2.recommendations.UsernameRecommendation
 import com.github.andreyasadchy.xtra.ui.chat.v2.recommendations.UsernameRecommendationEngine
 import com.github.andreyasadchy.xtra.ui.main.MainActivity
-import com.github.andreyasadchy.xtra.ui.multiview.MultiviewFragment
 import com.github.andreyasadchy.xtra.ui.player.Media3PlayerFragment
 import com.github.andreyasadchy.xtra.ui.view.AutoCompleteAdapter
 import com.github.andreyasadchy.xtra.util.C
