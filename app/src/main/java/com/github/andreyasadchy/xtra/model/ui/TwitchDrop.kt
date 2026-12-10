@@ -10,6 +10,20 @@ enum class TwitchDropImageSource {
 }
 
 @Serializable
+data class TwitchDropBenefit(
+    val name: String?,
+    val imageUrl: String?,
+) {
+    val isBadge: Boolean
+        get() = name?.contains("badge", ignoreCase = true) == true ||
+            name?.contains("recap", ignoreCase = true) == true ||
+            name?.contains("collection", ignoreCase = true) == true
+
+    val isGameItem: Boolean
+        get() = !isBadge && !name.isNullOrBlank()
+}
+
+@Serializable
 data class TwitchDrop(
     val id: String,
     val campaignId: String?,
@@ -52,6 +66,24 @@ data class TwitchDrop(
             !dropInstanceId.isNullOrBlank() &&
             requiredMinutesWatched > 0 &&
             currentMinutesWatched >= requiredMinutesWatched
+
+    val isBadge: Boolean
+        get() = benefits.any { it.isBadge } ||
+            name?.contains("badge", ignoreCase = true) == true ||
+            name?.contains("recap", ignoreCase = true) == true ||
+            campaignName?.contains("badge", ignoreCase = true) == true ||
+            campaignName?.contains("recap", ignoreCase = true) == true
+
+    val dropTypeLabel: String
+        get() = if (isBadge) "BADGE" else "IN-GAME ITEM"
+
+    val dayLabel: String?
+        get() {
+            val text = "${name.orEmpty()} ${campaignName.orEmpty()}"
+            val regex = "Day\s*(\d+)".toRegex(RegexOption.IGNORE_CASE)
+            val match = regex.find(text)
+            return match?.let { "Day ${it.groupValues[1]}" }
+        }
 }
 
 @Serializable
@@ -116,6 +148,22 @@ data class TwitchChannelDrop(
 
     val isSubscriptionDrop: Boolean
         get() = requiredSubs > 0
+
+    val isBadge: Boolean
+        get() = benefits.any { it.isBadge } ||
+            name?.contains("badge", ignoreCase = true) == true ||
+            name?.contains("recap", ignoreCase = true) == true
+
+    val dropTypeLabel: String
+        get() = if (isBadge) "BADGE" else "IN-GAME ITEM"
+
+    val dayLabel: String?
+        get() {
+            val text = name.orEmpty()
+            val regex = "Day\s*(\d+)".toRegex(RegexOption.IGNORE_CASE)
+            val match = regex.find(text)
+            return match?.let { "Day ${it.groupValues[1]}" }
+        }
 }
 
 fun clampMinutesWatched(current: Int, required: Int): Int {

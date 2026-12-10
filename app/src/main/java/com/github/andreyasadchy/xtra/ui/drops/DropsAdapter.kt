@@ -228,7 +228,9 @@ class DropsAdapter(
                 .distinct()
                 .ifEmpty { listOfNotNull(drop.rewardName ?: drop.name ?: drop.campaignName) }
                 .joinToString(", ")
+            val tagText = listOfNotNull(drop.dayLabel, drop.dropTypeLabel).joinToString(" · ")
             binding.subtitle.text = listOfNotNull(
+                tagText.takeIf { it.isNotBlank() },
                 drop.campaignName,
                 "${drop.displayedCurrentMinutesWatched}/${drop.requiredMinutesWatched} min",
             ).joinToString(" · ")

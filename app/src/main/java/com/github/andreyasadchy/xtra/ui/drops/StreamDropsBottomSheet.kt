@@ -415,6 +415,8 @@ private class StreamDropsAdapter(
         }
 
         private fun requirementText(context: Context, drop: TwitchChannelDrop): String = buildList {
+            add(drop.dropTypeLabel)
+            drop.dayLabel?.let { add(it) }
             if (drop.requiredMinutesWatched > 0) {
                 add(context.getString(R.string.stream_drops_watch_requirement, drop.requiredMinutesWatched))
             }

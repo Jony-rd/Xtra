@@ -929,20 +929,24 @@ class WatchCreditTracker(
         fallbackChannelId: String?,
         fallbackChannelLogin: String?,
     ): Pair<String?, String?> {
+        val single = primaryPlaybackWatchState.state.value?.metadata
+        if (single != null && single.contentType == ViewingPlaybackMetadata.CONTENT_TYPE_LIVE) {
+            val singleId = single.normalizedChannelId
+            val singleLogin = single.channelLogin
+            if (!singleId.isNullOrBlank() || !singleLogin.isNullOrBlank()) {
+                return singleId to singleLogin
+            }
+        }
         val mvStreams = _activeMultiviewStreams.value
         if (mvStreams.isNotEmpty()) {
             val priorityStream = mvStreams.firstOrNull {
                 isDropsPriorityChannel(it.channelId, it.channelLogin)
-            }
+            } ?: mvStreams.firstOrNull()
             if (priorityStream != null) {
                 return priorityStream.channelId to priorityStream.channelLogin
             }
         }
-        val single = primaryPlaybackWatchState.state.value?.metadata
-        if (mvStreams.isEmpty() && single != null) {
-            return (single.normalizedChannelId ?: fallbackChannelId) to (single.channelLogin ?: fallbackChannelLogin)
-        }
-        return fallbackChannelId to fallbackChannelLogin
+        return (fallbackChannelId ?: single?.normalizedChannelId) to (fallbackChannelLogin ?: single?.channelLogin)
     }
 
     fun statusForChannel(channelId: String?, channelLogin: String?): ChannelWatchCreditStatus? {
