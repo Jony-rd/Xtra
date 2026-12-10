@@ -1136,20 +1136,19 @@ class WatchCreditTracker(
 
         private fun focusKey(channelId: String?, channelLogin: String?): String? {
             val id = channelId?.trim()?.takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT)
-            if (id != null) return "id:$id"
             val login = channelLogin?.trim()?.takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT)
-            return login?.let { "login:$it" }
+            if (id == null && login == null) return null
+            return buildString {
+                if (id != null) append("id:$id;")
+                if (login != null) append("login:$login;")
+            }
         }
 
         private fun matchesChannelKey(key: String, channelId: String?, channelLogin: String?): Boolean {
-            if (key.startsWith("id:")) {
-                val id = channelId?.trim()?.takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT)
-                return id != null && key == "id:$id"
-            }
-            if (key.startsWith("login:")) {
-                val login = channelLogin?.trim()?.takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT)
-                return login != null && key == "login:$login"
-            }
+            val id = channelId?.trim()?.takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT)
+            val login = channelLogin?.trim()?.takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT)
+            if (id != null && key.contains("id:$id")) return true
+            if (login != null && key.contains("login:$login")) return true
             return false
         }
 
@@ -1159,14 +1158,15 @@ class WatchCreditTracker(
             secondId: String?,
             secondLogin: String?,
         ): Boolean {
-            val id1 = firstId?.trim()?.takeIf(String::isNotEmpty)
-            val id2 = secondId?.trim()?.takeIf(String::isNotEmpty)
-            if (id1 != null && id2 != null) {
-                return id1.equals(id2, ignoreCase = true)
-            }
-            val login1 = firstLogin?.trim()?.takeIf(String::isNotEmpty)
-            val login2 = secondLogin?.trim()?.takeIf(String::isNotEmpty)
-            return login1 != null && login2 != null && login1.equals(login2, ignoreCase = true)
+            val id1 = firstId?.trim()?.takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT)
+            val id2 = secondId?.trim()?.takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT)
+            if (id1 != null && id2 != null && id1 == id2) return true
+
+            val login1 = firstLogin?.trim()?.takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT)
+            val login2 = secondLogin?.trim()?.takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT)
+            if (login1 != null && login2 != null && login1 == login2) return true
+
+            return false
         }
     }
 }
