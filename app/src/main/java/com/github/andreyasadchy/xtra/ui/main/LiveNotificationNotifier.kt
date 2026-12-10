@@ -183,7 +183,7 @@ class LiveNotificationNotifier(private val context: Context) {
         val notificationIntent = Intent()
         notificationIntent.setClassName(context, MainActivity::class.java.name)
         notificationIntent.flags = Intent.FLAG_ACTIVITY_CLEAR_TOP
-        notificationIntent.action = MainActivity.INTENT_LIVE_NOTIFICATION
+        notificationIntent.action = liveNotificationContentAction()
         notificationIntent.putExtra(MainActivity.KEY_VIDEO, event.toStream())
         setContentIntent(
             PendingIntent.getActivity(
@@ -193,29 +193,25 @@ class LiveNotificationNotifier(private val context: Context) {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
         )
-        if (context.prefs().getBoolean(C.LIVE_NOTIFICATION_WATCH_ACTION, true)) {
+        val enabledActions = resolveLiveNotificationActions(
+            showWatch = context.prefs().getBoolean(C.LIVE_NOTIFICATION_WATCH_ACTION, true),
+            showListen = context.prefs().getBoolean(C.LIVE_NOTIFICATION_CHAT_ACTION, true),
+            showMultiview = context.prefs().getBoolean(C.LIVE_NOTIFICATION_MULTIVIEW_ACTION, true),
+        )
+        enabledActions.forEach { actionType ->
+            val (requestOffset, titleRes, actionIntentAction) = when (actionType) {
+                LiveNotificationActionType.WATCH -> Triple(1, R.string.live_notification_watch, MainActivity.INTENT_LIVE_NOTIFICATION)
+                LiveNotificationActionType.LISTEN -> Triple(2, R.string.live_notification_chat, MainActivity.INTENT_LIVE_NOTIFICATION_LISTEN)
+                LiveNotificationActionType.MULTIVIEW -> Triple(3, R.string.live_notification_multiview, MainActivity.INTENT_LIVE_NOTIFICATION_MULTIVIEW)
+            }
             addAction(
                 NotificationCompat.Action.Builder(
                     R.drawable.notification_icon,
-                    context.getString(R.string.live_notification_watch),
+                    context.getString(titleRes),
                     PendingIntent.getActivity(
                         context,
-                        notificationId(event) + 1,
-                        notificationIntent,
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                    ),
-                ).build(),
-            )
-        }
-        if (context.prefs().getBoolean(C.LIVE_NOTIFICATION_CHAT_ACTION, true)) {
-            addAction(
-                NotificationCompat.Action.Builder(
-                    R.drawable.notification_icon,
-                    context.getString(R.string.live_notification_chat),
-                    PendingIntent.getActivity(
-                        context,
-                        notificationId(event) + 2,
-                        Intent(notificationIntent).setAction(MainActivity.INTENT_LIVE_NOTIFICATION_LISTEN),
+                        notificationId(event) + requestOffset,
+                        Intent(notificationIntent).setAction(actionIntentAction),
                         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                     ),
                 ).build(),
@@ -310,6 +306,24 @@ class LiveNotificationNotifier(private val context: Context) {
         private val notificationLock = Any()
         private val richUpdateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     }
+}
+
+internal enum class LiveNotificationActionType {
+    WATCH,
+    LISTEN,
+    MULTIVIEW,
+}
+
+internal fun liveNotificationContentAction(): String = MainActivity.INTENT_LIVE_NOTIFICATION_MULTIVIEW
+
+internal fun resolveLiveNotificationActions(
+    showWatch: Boolean,
+    showListen: Boolean,
+    showMultiview: Boolean,
+): List<LiveNotificationActionType> = buildList {
+    if (showWatch) add(LiveNotificationActionType.WATCH)
+    if (showListen) add(LiveNotificationActionType.LISTEN)
+    if (showMultiview) add(LiveNotificationActionType.MULTIVIEW)
 }
 
 internal fun isLiveNotificationGenerationCurrent(activeEventId: String?, callbackEventId: String): Boolean =

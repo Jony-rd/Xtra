@@ -97,6 +97,8 @@ import com.github.andreyasadchy.xtra.ui.player.Media3Fragment
 import com.github.andreyasadchy.xtra.ui.player.Media3PlayerFragment
 import com.github.andreyasadchy.xtra.ui.player.PlayerQualityNetworkProfile
 import com.github.andreyasadchy.xtra.ui.multiview.MultiviewFragment
+import com.github.andreyasadchy.xtra.ui.multiview.MultiviewLaunchHelper
+import com.github.andreyasadchy.xtra.ui.multiview.MultiviewSessionReducer
 import com.github.andreyasadchy.xtra.ui.multiview.MultiviewViewModel
 import com.github.andreyasadchy.xtra.ui.player.PlaybackService
 import com.github.andreyasadchy.xtra.ui.saved.SavedMediaFragment
@@ -157,6 +159,7 @@ class MainActivity : AppCompatActivity() {
         const val INTENT_LIVE_NOTIFICATION = "com.github.andreyasadchy.xtra.LIVE_NOTIFICATION"
         const val INTENT_LIVE_NOTIFICATION_CHAT = "com.github.andreyasadchy.xtra.LIVE_NOTIFICATION_CHAT"
         const val INTENT_LIVE_NOTIFICATION_LISTEN = "com.github.andreyasadchy.xtra.LIVE_NOTIFICATION_LISTEN"
+        const val INTENT_LIVE_NOTIFICATION_MULTIVIEW = "com.github.andreyasadchy.xtra.LIVE_NOTIFICATION_MULTIVIEW"
         const val INTENT_OPEN_DOWNLOADS_TAB = "com.github.andreyasadchy.xtra.OPEN_DOWNLOADS_TAB"
         const val INTENT_OPEN_DOWNLOADED_VIDEO = "com.github.andreyasadchy.xtra.OPEN_DOWNLOADED_VIDEO"
         const val INTENT_OPEN_PLAYER = "com.github.andreyasadchy.xtra.OPEN_PLAYER"
@@ -1516,6 +1519,21 @@ class MainActivity : AppCompatActivity() {
                     startStream(it, openChat = true)
                 }
             }
+            INTENT_LIVE_NOTIFICATION_MULTIVIEW -> {
+                intent.action = null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(KEY_VIDEO, Stream::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(KEY_VIDEO)
+                }?.let { stream ->
+                    binding.root.post {
+                        if (!isFinishing && !isDestroyed) {
+                            MultiviewLaunchHelper.openMultiview(this, stream)
+                        }
+                    }
+                }
+            }
             INTENT_OPEN_DOWNLOADS_TAB -> {
                 rootNavigationView().selectedItemId = R.id.savedPagerFragment
             }
@@ -1774,6 +1792,32 @@ class MainActivity : AppCompatActivity() {
         if (prefs.getString(C.MULTIVIEW_SESSION, null).isNullOrBlank()) return
         ViewModelProvider(this, MultiviewViewModel.MultiviewViewModelFactory)[MultiviewViewModel::class.java]
             .onStop(allowBackground = false)
+    }
+
+    internal fun openMultiviewFromHelper(streams: List<Stream>, targetStream: Stream? = null) {
+        if (isFinishing || isDestroyed || !::navController.isInitialized) return
+        closePlayer()
+        val multiviewVm = runCatching {
+            ViewModelProvider(this, MultiviewViewModel.MultiviewViewModelFactory)[MultiviewViewModel::class.java]
+        }.getOrNull()
+        val targetIdentity = targetStream?.let(MultiviewSessionReducer::stableIdentity)
+        if (navController.currentDestination?.id == R.id.multiviewFragment) {
+            if (streams.isNotEmpty()) {
+                multiviewVm?.addStreams(streams)
+            } else if (targetIdentity != null) {
+                multiviewVm?.setActive(targetIdentity)
+            }
+            return
+        }
+        runCatching {
+            navController.navigate(
+                R.id.multiviewFragment,
+                MultiviewFragment.arguments(streams),
+            )
+            if (streams.isEmpty() && targetIdentity != null) {
+                multiviewVm?.setActive(targetIdentity)
+            }
+        }
     }
 
     private fun currentMultiviewFragment(): MultiviewFragment? {

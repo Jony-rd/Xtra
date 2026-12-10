@@ -11,6 +11,7 @@ import com.github.andreyasadchy.xtra.diagnostics.DiagnosticsSeverity
 import com.github.andreyasadchy.xtra.diagnostics.DiagnosticsTransport
 import com.github.andreyasadchy.xtra.model.stats.ViewingPlaybackMetadata
 import com.github.andreyasadchy.xtra.model.ui.Stream
+import com.github.andreyasadchy.xtra.model.ui.clampMinutesWatched
 import com.github.andreyasadchy.xtra.repository.GraphQLRepository
 import com.github.andreyasadchy.xtra.repository.PlayerRepository
 import com.github.andreyasadchy.xtra.util.C
@@ -869,7 +870,7 @@ class WatchCreditTracker(
         val attributed = inferSessionChannel(channelId, channelLogin)
         _twitchDropSession.value = TwitchDropSessionSnapshot(
             dropId = dropId,
-            currentMinutesWatched = currentMinutesWatched,
+            currentMinutesWatched = clampMinutesWatched(currentMinutesWatched, requiredMinutesWatched ?: 0),
             requiredMinutesWatched = requiredMinutesWatched,
             channelId = attributed.first,
             channelLogin = attributed.second,
@@ -888,7 +889,7 @@ class WatchCreditTracker(
         val attributed = inferSessionChannel(queriedChannelId, queriedChannelLogin)
         _twitchDropSession.value = TwitchDropSessionSnapshot(
             dropId = dropId,
-            currentMinutesWatched = currentMinutesWatched,
+            currentMinutesWatched = clampMinutesWatched(currentMinutesWatched, requiredMinutesWatched ?: 0),
             requiredMinutesWatched = requiredMinutesWatched,
             channelId = attributed.first,
             channelLogin = attributed.second,

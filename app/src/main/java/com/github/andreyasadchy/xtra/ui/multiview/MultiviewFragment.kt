@@ -84,6 +84,9 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     private var lastImeBottom = 0
     private var lastRootWidth = 0
     private var lastRootHeight = 0
+    private var lastContentWidth = 0
+    private var lastContentHeight = 0
+    private var isChatEmoteMenuOpen = false
     private var pipEnteredFromPortrait = false
 
     // Brightness/volume swipe, main stream only. Same shared settings and
@@ -141,6 +144,16 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
                 lastRootWidth = width
                 lastRootHeight = height
                 v.post { if (_binding != null) updateOrientationLayout() }
+            }
+        }
+
+        binding.multiviewContent.addOnLayoutChangeListener { v, left, top, right, bottom, _, _, _, _ ->
+            val width = right - left
+            val height = bottom - top
+            if (width != lastContentWidth || height != lastContentHeight) {
+                lastContentWidth = width
+                lastContentHeight = height
+                v.post { if (_binding != null) renderTileBounds() }
             }
         }
 
@@ -326,6 +339,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     }
 
     override fun onDestroyView() {
+        isChatEmoteMenuOpen = false
         (requireContext().applicationContext as XtraApp).xtraModule.streamPreviewCoordinator.apply {
             setMultiviewPickerActive(false)
             setMultiviewPlaybackActive(false)
@@ -594,8 +608,14 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         // column split, whatever the plan says. Chat on keeps exactly 20% of the
         // screen for the stack (25% of the 80% video area); chat off keeps 20% of
         // the full screen. 2 streams with chat on and Fill split the video 50/50.
+        val specialSideFraction = if (isChatEmoteMenuOpen) {
+            LANDSCAPE_EMOTE_SIDE_WEIGHT
+        } else {
+            LANDSCAPE_SIDE_WEIGHT
+        }
         val sideFraction = when {
-            !landscape || specialTwoStream || placements.size < 2 -> null
+            !landscape || placements.size < 2 -> null
+            specialTwoStream -> specialSideFraction
             placements.size == 2 && latestState.chatVisible && latestState.fillVideo -> 0.5f
             latestState.chatVisible -> 0.25f
             else -> LANDSCAPE_SIDE_WEIGHT
@@ -615,9 +635,10 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             var right = (placement.right * parentWidth).roundToInt()
             var bottom = (placement.bottom * parentHeight).roundToInt()
             if (specialTwoStream && placement.identity != firstIdentity) {
-                // 2 streams, landscape, chat off: the small stream is exactly as tall
-                // as 16:9 needs, flush top-right. Chat takes everything under it.
-                bottom = top + specialSecondTileHeight(right - left, parentHeight)
+                // 2 streams, landscape, chat off: keep the 2nd stream compact at top-right
+                // so widening chat for the emote picker does not steal vertical picker space.
+                val compactTileWidth = parentWidth - (LANDSCAPE_MAIN_FRACTION * parentWidth).roundToInt()
+                bottom = top + specialSecondTileHeight(compactTileWidth, parentHeight)
             }
             if (sideStart != null) {
                 if (placement.identity == firstIdentity) {
@@ -720,6 +741,10 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         val showChat = state.chatVisible || specialTwoStreamChat
 
         if (!showChat) {
+            if (isChatEmoteMenuOpen) {
+                isChatEmoteMenuOpen = false
+                updateOrientationLayout()
+            }
             if (renderedChatKey == null && childFragmentManager.findFragmentById(R.id.chatContent) == null) {
                 return
             }
@@ -749,6 +774,10 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         val existing = childFragmentManager.findFragmentById(R.id.chatContent)
         val targetTag = "$SINGLE_CHAT_TAG$chatIdentity"
         if (key == renderedChatKey && existing != null && existing.tag == targetTag) return
+        if (isChatEmoteMenuOpen) {
+            isChatEmoteMenuOpen = false
+            updateOrientationLayout()
+        }
         renderedChatKey = key
 
         childFragmentManager.fragments
@@ -1198,27 +1227,22 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
                 binding.specialRightColumn.isVisible = true
                 moveControlsToVideo()
 
-                binding.multiviewContent.doOnLayout {
-                    val totalWidth = binding.multiviewContent.width
-                    val totalHeight = binding.multiviewContent.height
-                    if (totalWidth <= 0 || totalHeight <= 0) return@doOnLayout
-
-                    val rightWidth = (totalWidth * LANDSCAPE_SIDE_WEIGHT).roundToInt()
-
-                    // The video grid still uses the full screen here. Its
-                    // rightmost 20% contains the second stream; the transparent
-                    // special column overlays only the lower half with chat.
+                val rightFraction = if (isChatEmoteMenuOpen) {
+                    LANDSCAPE_EMOTE_SIDE_WEIGHT
+                } else {
+                    LANDSCAPE_SIDE_WEIGHT
+                }
+                fun layoutSpecialRightColumn(totalWidth: Int, totalHeight: Int) {
+                    val rightWidth = (totalWidth * rightFraction).roundToInt()
                     binding.videoGrid.layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
-
                     binding.specialRightColumn.layoutParams = FrameLayout.LayoutParams(
                         rightWidth,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         Gravity.END,
                     )
-
                     val secondTileHeight = specialSecondTileHeight(
                         totalWidth - (LANDSCAPE_MAIN_FRACTION * totalWidth).roundToInt(),
                         totalHeight,
@@ -1228,9 +1252,21 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
                         totalHeight - secondTileHeight,
                         Gravity.BOTTOM,
                     )
-
                     positionVideoToolbar()
                     renderTileBounds()
+                }
+                val laidOutW = binding.multiviewContent.width
+                val laidOutH = binding.multiviewContent.height
+                if (laidOutW > 0 && laidOutH > 0) {
+                    layoutSpecialRightColumn(laidOutW, laidOutH)
+                } else {
+                    binding.multiviewContent.doOnLayout {
+                        val totalWidth = binding.multiviewContent.width
+                        val totalHeight = binding.multiviewContent.height
+                        if (totalWidth > 0 && totalHeight > 0) {
+                            layoutSpecialRightColumn(totalWidth, totalHeight)
+                        }
+                    }
                 }
             } else {
                 moveChatToRoot()
@@ -1248,11 +1284,16 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
                     }
                 }?.also { binding.multiviewContent.layoutParams = it }
 
+                val chatWeight = if (isChatEmoteMenuOpen) {
+                    LANDSCAPE_EMOTE_CHAT_WEIGHT
+                } else {
+                    LANDSCAPE_CHAT_WEIGHT
+                }
                 (binding.chatContainer.layoutParams as? LinearLayout.LayoutParams)?.apply {
                     if (latestState.chatVisible) {
                         width = 0
                         height = ViewGroup.LayoutParams.MATCH_PARENT
-                        weight = LANDSCAPE_CHAT_WEIGHT
+                        weight = chatWeight
                     } else {
                         width = 0
                         height = 0
@@ -1300,11 +1341,24 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     }
 
     /** Height (px) the portrait video area needs so every tile is a true 16:9. */
+    fun onChatEmoteMenuVisibilityChanged(visible: Boolean) {
+        if (isChatEmoteMenuOpen == visible) return
+        isChatEmoteMenuOpen = visible
+        if (_binding != null) {
+            updateOrientationLayout()
+        }
+    }
+
     private fun portraitVideoHeight(width: Int, availableHeight: Int, chatOn: Boolean): Int {
         if (width <= 0 || availableHeight <= 0) return ViewGroup.LayoutParams.MATCH_PARENT
         val wanted = (width * latestLayoutPlan.portraitHeightWidthRatio).roundToInt()
         val maxHeight = if (chatOn) {
-            (availableHeight - dp(PORTRAIT_MIN_CHAT_DP)).coerceAtLeast(availableHeight / 3)
+            val minChatHeight = if (isChatEmoteMenuOpen) {
+                maxOf(dp(PORTRAIT_EMOTE_MIN_CHAT_DP), (availableHeight * 0.56f).roundToInt())
+            } else {
+                dp(PORTRAIT_MIN_CHAT_DP)
+            }
+            (availableHeight - minChatHeight).coerceAtLeast(availableHeight / 3)
         } else {
             availableHeight
         }
@@ -1454,11 +1508,14 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         private const val MAX_STREAMS = 4
         private const val CONTROLS_TIMEOUT_MS = 4_500L
         private const val LANDSCAPE_CHAT_WEIGHT = 0.25f
+        private const val LANDSCAPE_EMOTE_CHAT_WEIGHT = 0.56f
         private const val LANDSCAPE_SIDE_WEIGHT = 0.20f
+        private const val LANDSCAPE_EMOTE_SIDE_WEIGHT = 0.36f
         // Height of the chat header (streamer name, and the toolbar icons in portrait).
         private const val CHAT_HEADER_DP = 40
         // Keeps at least this much chat visible in portrait (e.g. with the keyboard open).
         private const val PORTRAIT_MIN_CHAT_DP = 160
+        private const val PORTRAIT_EMOTE_MIN_CHAT_DP = 360
         // Must match mainRight in MultiviewLayoutManager for 2 streams with chat off.
         private const val LANDSCAPE_MAIN_FRACTION = 0.80f
 

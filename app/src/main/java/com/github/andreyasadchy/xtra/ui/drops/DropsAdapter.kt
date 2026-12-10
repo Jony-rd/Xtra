@@ -230,7 +230,7 @@ class DropsAdapter(
                 .joinToString(", ")
             binding.subtitle.text = listOfNotNull(
                 drop.campaignName,
-                "${drop.currentMinutesWatched}/${drop.requiredMinutesWatched} min",
+                "${drop.displayedCurrentMinutesWatched}/${drop.requiredMinutesWatched} min",
             ).joinToString(" · ")
             if (bindImages) {
                 bindRewards(
@@ -245,7 +245,7 @@ class DropsAdapter(
             binding.progressLabel.isVisible = true
             binding.progressLabel.text = binding.root.context.getString(
                 R.string.drops_progress_accessibility,
-                drop.currentMinutesWatched,
+                drop.displayedCurrentMinutesWatched,
                 drop.requiredMinutesWatched,
                 drop.progressPercent,
             )

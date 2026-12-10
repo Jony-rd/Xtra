@@ -71,7 +71,7 @@ class DropsLiveUpdateManager(
             campaignName = drop.campaignName.orEmpty(),
             gameName = drop.gameName.orEmpty(),
             rewardName = drop.rewardName ?: drop.name ?: drop.campaignName.orEmpty(),
-            currentMinutes = drop.currentMinutesWatched,
+            currentMinutes = drop.displayedCurrentMinutesWatched,
             requiredMinutes = drop.requiredMinutesWatched,
             claimed = drop.isClaimed,
             imageUrl = drop.imageUrl,
@@ -85,7 +85,7 @@ class DropsLiveUpdateManager(
             state = when {
                 drop.isClaimed -> LiveUpdateLogic.DROP_COMPLETED
                 expiresAtMs != null && expiresAtMs <= now -> LiveUpdateLogic.DROP_EXPIRED
-                drop.currentMinutesWatched >= drop.requiredMinutesWatched && drop.requiredMinutesWatched > 0 -> LiveUpdateLogic.DROP_COMPLETED
+                drop.displayedCurrentMinutesWatched >= drop.requiredMinutesWatched && drop.requiredMinutesWatched > 0 -> LiveUpdateLogic.DROP_COMPLETED
                 drop.dropInstanceId.isNullOrBlank() -> LiveUpdateLogic.DROP_PAUSED
                 else -> LiveUpdateLogic.DROP_ACTIVE
             },
@@ -118,7 +118,7 @@ class DropsLiveUpdateManager(
             drops.firstOrNull {
                 !it.isClaimed &&
                     !it.dropInstanceId.isNullOrBlank() &&
-                    it.currentMinutesWatched < it.requiredMinutesWatched &&
+                    it.displayedCurrentMinutesWatched < it.requiredMinutesWatched &&
                     it.requiredMinutesWatched > 0
             }?.let(::track)
         }

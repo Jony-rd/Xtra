@@ -520,6 +520,7 @@ object C {
     const val LIVE_NOTIFICATION_PREVIEW_METERED = "live_notification_preview_metered"
     const val LIVE_NOTIFICATION_WATCH_ACTION = "live_notification_watch_action"
     const val LIVE_NOTIFICATION_CHAT_ACTION = "live_notification_chat_action"
+    const val LIVE_NOTIFICATION_MULTIVIEW_ACTION = "live_notification_multiview_action"
     const val LIVE_UPDATE_TRACKING_NOTIFICATION_SETTINGS = "live_update_tracking_notification_settings"
     const val LIVE_UPDATE_RESULT_NOTIFICATION_SETTINGS = "live_update_result_notification_settings"
     const val SYSTEM_MEDIA_CONTROLS_ENABLED = "system_media_controls_enabled"

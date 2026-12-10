@@ -1,5 +1,6 @@
 package com.github.andreyasadchy.xtra.ui.multiview
 
+import android.content.Context
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
 import androidx.navigation.fragment.findNavController
@@ -14,6 +15,46 @@ object MultiviewLaunchHelper {
     fun openMultiview(fragment: Fragment, stream: Stream) {
         val mainActivity = fragment.activity as? MainActivity ?: return
         if (mainActivity.isFinishing || mainActivity.isDestroyed || !fragment.isAdded) return
+        openMultiviewInternal(
+            mainActivity = mainActivity,
+            dialogContext = fragment.context ?: mainActivity,
+            stream = stream,
+            canProceed = { !mainActivity.isFinishing && !mainActivity.isDestroyed && fragment.isAdded },
+            navigate = { streams ->
+                if (!mainActivity.isFinishing && !mainActivity.isDestroyed && fragment.isAdded) {
+                    mainActivity.closePlayer()
+                    runCatching {
+                        fragment.findNavController().navigate(
+                            R.id.multiviewFragment,
+                            MultiviewFragment.arguments(streams),
+                        )
+                    }
+                }
+            },
+        )
+    }
+
+    fun openMultiview(mainActivity: MainActivity, stream: Stream) {
+        if (mainActivity.isFinishing || mainActivity.isDestroyed) return
+        openMultiviewInternal(
+            mainActivity = mainActivity,
+            dialogContext = mainActivity,
+            stream = stream,
+            canProceed = { !mainActivity.isFinishing && !mainActivity.isDestroyed },
+            navigate = { streams ->
+                mainActivity.openMultiviewFromHelper(streams, targetStream = stream)
+            },
+        )
+    }
+
+    private fun openMultiviewInternal(
+        mainActivity: MainActivity,
+        dialogContext: Context,
+        stream: Stream,
+        canProceed: () -> Boolean,
+        navigate: (List<Stream>) -> Unit,
+    ) {
+        if (!canProceed()) return
 
         val multiviewVm = runCatching {
             ViewModelProvider(
@@ -36,11 +77,10 @@ object MultiviewLaunchHelper {
         }
 
         if (multiviewVm == null || activeStreams.size + incomingStreams.size <= MAX_STREAMS) {
-            navigateToMultiview(fragment, mainActivity, incomingStreams)
+            navigate(incomingStreams)
             return
         }
 
-        val dialogContext = fragment.context ?: mainActivity
         val plan: MultiviewReplaceDialog.Plan = when {
             activeStreams.size < MAX_STREAMS && extraMiniPlayer != null && !clickedInMultiview -> {
                 MultiviewReplaceDialog.Plan.ThreeStreamsOverflow(
@@ -49,7 +89,7 @@ object MultiviewLaunchHelper {
                     activeStreams = activeStreams,
                     onAddClickedToFreeSlotOnly = {
                         multiviewVm.addStreams(listOf(stream))
-                        navigateToMultiview(fragment, mainActivity, emptyList())
+                        navigate(emptyList())
                     },
                     onReplaceSlotWithMiniAndAddClicked = { slotIndex ->
                         val targetId = multiviewVm.state.value.identities.getOrNull(slotIndex)
@@ -57,7 +97,7 @@ object MultiviewLaunchHelper {
                             multiviewVm.replaceStream(targetId, extraMiniPlayer)
                         }
                         multiviewVm.addStreams(listOf(stream))
-                        navigateToMultiview(fragment, mainActivity, emptyList())
+                        navigate(emptyList())
                     },
                 )
             }
@@ -67,7 +107,7 @@ object MultiviewLaunchHelper {
                     miniPlayerStream = extraMiniPlayer,
                     activeStreams = activeStreams,
                     onOpenWithoutMiniPlayer = {
-                        navigateToMultiview(fragment, mainActivity, emptyList())
+                        navigate(emptyList())
                     },
                     onReplaceSlotWithMiniPlayer = { slotIndex ->
                         val targetId = multiviewVm.state.value.identities.getOrNull(slotIndex)
@@ -75,7 +115,7 @@ object MultiviewLaunchHelper {
                         if (targetId != null) {
                             multiviewVm.replaceStream(targetId, extraMiniPlayer)
                         }
-                        navigateToMultiview(fragment, mainActivity, emptyList())
+                        navigate(emptyList())
                     },
                 )
             }
@@ -91,7 +131,7 @@ object MultiviewLaunchHelper {
                         if (targetId != null) {
                             multiviewVm.replaceStream(targetId, stream)
                         }
-                        navigateToMultiview(fragment, mainActivity, emptyList())
+                        navigate(emptyList())
                     },
                     onReplaceBoth = { clickedSlotIndex, miniPlayerSlotIndex ->
                         val identities = multiviewVm.state.value.identities
@@ -103,7 +143,7 @@ object MultiviewLaunchHelper {
                         if (miniTargetId != null && !miniTargetId.equals(clickedTargetId, ignoreCase = true)) {
                             multiviewVm.replaceStream(miniTargetId, extraMiniPlayer)
                         }
-                        navigateToMultiview(fragment, mainActivity, emptyList())
+                        navigate(emptyList())
                     },
                 )
             }
@@ -118,7 +158,7 @@ object MultiviewLaunchHelper {
                         if (targetId != null) {
                             multiviewVm.replaceStream(targetId, stream)
                         }
-                        navigateToMultiview(fragment, mainActivity, emptyList())
+                        navigate(emptyList())
                     },
                 )
             }
@@ -134,20 +174,5 @@ object MultiviewLaunchHelper {
             return true
         }
         return !a.id.isNullOrBlank() && a.id == b.id
-    }
-
-    private fun navigateToMultiview(
-        fragment: Fragment,
-        mainActivity: MainActivity,
-        streams: List<Stream>,
-    ) {
-        if (mainActivity.isFinishing || mainActivity.isDestroyed || !fragment.isAdded) return
-        mainActivity.closePlayer()
-        runCatching {
-            fragment.findNavController().navigate(
-                R.id.multiviewFragment,
-                MultiviewFragment.arguments(streams),
-            )
-        }
     }
 }

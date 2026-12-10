@@ -131,7 +131,7 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
                     loadWithTimeout { repository.refreshInventory() }
                 }
                 val catalogRequest = async {
-                    loadWithTimeout { repository.refreshChannelDropCatalog(channelId) }
+                    loadWithTimeout { repository.refreshStreamDropsSheetCatalog(channelId, stream.gameId) }
                 }
                 inventoryRequest.await()?.let { inventory = it.drops }
                 catalog = catalogRequest.await()
@@ -196,7 +196,7 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
         val inProgress = campaigns.sumOf { campaign ->
             campaign.drops.count { drop ->
                 inventory.firstOrNull { it.id == drop.id }?.let { accountDrop ->
-                    !accountDrop.isClaimed && accountDrop.currentMinutesWatched > 0
+                    !accountDrop.isClaimed && accountDrop.displayedCurrentMinutesWatched > 0
                 } == true
             }
         }
@@ -261,7 +261,9 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
     }
 
     private fun openDropsPage() {
-        val campaignId = catalog.orEmpty().firstOrNull()?.id ?: return
+        val campaignId = catalog.orEmpty().firstOrNull { !it.isRewardCampaign }?.id
+            ?: catalog.orEmpty().firstOrNull()?.id
+            ?: return
         requireActivity().supportFragmentManager
             .findFragmentById(R.id.navHostFragment)
             ?.childFragmentManager
@@ -386,7 +388,7 @@ private class StreamDropsAdapter(
             } else {
                 context.getString(
                     R.string.stream_drops_progress_minutes,
-                    accountDrop.currentMinutesWatched,
+                    accountDrop.displayedCurrentMinutesWatched,
                     drop.requiredMinutesWatched,
                 )
             }

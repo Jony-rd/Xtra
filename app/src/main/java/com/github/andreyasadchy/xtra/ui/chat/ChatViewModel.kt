@@ -63,6 +63,7 @@ import com.github.andreyasadchy.xtra.model.ui.ChannelPointRedemptionResult
 import com.github.andreyasadchy.xtra.model.ui.TranslatedChannel
 import com.github.andreyasadchy.xtra.model.ui.Stream
 import com.github.andreyasadchy.xtra.model.ui.TwitchDrop
+import com.github.andreyasadchy.xtra.model.ui.clampMinutesWatched
 import com.github.andreyasadchy.xtra.repository.ChannelDropsSummary
 import com.github.andreyasadchy.xtra.repository.DropsRepository
 import com.github.andreyasadchy.xtra.repository.EmoteUsageRepository
@@ -370,8 +371,7 @@ data class DropsUiState(
             ?: drops
                 .asSequence()
                 .filter {
-                    (it.sessionOnly || !it.isClaimed) &&
-                        it.requiredMinutesWatched > 0
+                    !it.isClaimed && it.requiredMinutesWatched > 0
                 }
                 .maxByOrNull { it.progressPercent }
 
@@ -398,7 +398,10 @@ private fun useInventoryDropState(
             drop.copy(
                 dropInstanceId = inventoryDrop.dropInstanceId.takeIf { allowClaimIds },
                 sessionOnly = false,
-                currentMinutesWatched = inventoryDrop.currentMinutesWatched,
+                currentMinutesWatched = clampMinutesWatched(
+                    inventoryDrop.currentMinutesWatched,
+                    inventoryDrop.requiredMinutesWatched,
+                ),
                 requiredMinutesWatched = inventoryDrop.requiredMinutesWatched,
                 isClaimed = inventoryDrop.isClaimed,
             )
@@ -1227,6 +1230,9 @@ class ChatViewModel(
                         _chatIdentityState.value.loadedViewerId == viewerId
                     ) {
                         _chatIdentityState.update { it.copy(campaigns = campaigns) }
+                        if (campaigns.any { it.totalBadges > 0 && it.earnedBadges >= it.totalBadges }) {
+                            dropsWakeEvents.trySend(Unit)
+                        }
                     }
                 }
             } finally {
@@ -4780,7 +4786,7 @@ class ChatViewModel(
     private fun watchCreditTracker(): WatchCreditTracker? =
         (applicationContext.applicationContext as? XtraApp)?.xtraModule?.watchCreditTracker
 
-    private fun currentLivePlaybackGameId(
+    internal fun currentLivePlaybackGameId(
         channelId: String?,
         channelLogin: String? = null,
     ): String? {
@@ -4814,6 +4820,17 @@ class ChatViewModel(
             ?.let { return it }
         return _streamInfo.value?.gameId?.takeIf(String::isNotBlank)
     }
+
+
+    private fun completedRewardCampaignAndDropIds(): Set<String> =
+        _chatIdentityState.value.campaigns
+            .asSequence()
+            .filter { it.totalBadges > 0 && it.earnedBadges >= it.totalBadges }
+            .flatMap { campaign ->
+                campaign.rewardCampaignIds.asSequence() +
+                    campaign.rewards.asSequence().map { it.id }
+            }
+            .toSet()
 
     private fun clearSessionOnlyDrops() {
         dropsSessionGeneration.incrementAndGet()
@@ -5306,6 +5323,7 @@ class ChatViewModel(
                             currentSessionResult,
                             currentSessionKey = "$expectedSessionToken:${streamId.orEmpty()}",
                             channelGameId = channelGameId,
+                            completedRewardIds = completedRewardCampaignAndDropIds(),
                             isSessionCurrent = {
                                 dropsSessionGeneration.get() == observedSessionGeneration &&
                                     dropsStreamLive &&
@@ -5356,9 +5374,9 @@ class ChatViewModel(
                                     safeDrops.map { drop ->
                                         if (drop.sessionOnly && drop.id == retainedSessionProgress?.dropId) {
                                             drop.copy(
-                                                currentMinutesWatched = maxOf(
-                                                    drop.currentMinutesWatched,
-                                                    latestSessionProgress,
+                                                currentMinutesWatched = clampMinutesWatched(
+                                                    maxOf(drop.currentMinutesWatched, latestSessionProgress),
+                                                    drop.requiredMinutesWatched,
                                                 ),
                                             )
                                         } else {
@@ -7033,9 +7051,9 @@ class ChatViewModel(
                             drops = state.drops.map { drop ->
                                 if (drop.sessionOnly && drop.id == update.dropId) {
                                     drop.copy(
-                                        currentMinutesWatched = maxOf(
-                                            drop.currentMinutesWatched,
-                                            update.currentMinutesWatched,
+                                        currentMinutesWatched = clampMinutesWatched(
+                                            maxOf(drop.currentMinutesWatched, update.currentMinutesWatched),
+                                            drop.requiredMinutesWatched,
                                         ),
                                     )
                                 } else {
@@ -7073,14 +7091,15 @@ class ChatViewModel(
                         if (drop.id != update.dropId) {
                             drop
                         } else {
+                            val resolvedRequired = drop.requiredMinutesWatched.takeIf { it > 0 }
+                                ?: update.requiredMinutesWatched
+                                ?: drop.requiredMinutesWatched
                             drop.copy(
-                                currentMinutesWatched = maxOf(
-                                    drop.currentMinutesWatched,
-                                    update.currentMinutesWatched,
+                                currentMinutesWatched = clampMinutesWatched(
+                                    maxOf(drop.currentMinutesWatched, update.currentMinutesWatched),
+                                    resolvedRequired,
                                 ),
-                                requiredMinutesWatched = drop.requiredMinutesWatched.takeIf { it > 0 }
-                                    ?: update.requiredMinutesWatched
-                                    ?: drop.requiredMinutesWatched,
+                                requiredMinutesWatched = resolvedRequired,
                             )
                         }
                     },
@@ -7092,9 +7111,9 @@ class ChatViewModel(
                 "Drops progress updated dropId=${update.dropId} currentMinutes=${update.currentMinutesWatched} requiredMinutes=${required ?: "unknown"}",
             )
 
-            // The event does not include the claim instance id. Refresh once at completion so
-            // the existing claim UI can become actionable immediately.
-            if (previous == null || isComplete && previous.dropInstanceId.isNullOrBlank()) {
+            // The event does not include the claim instance id. Refresh at completion so
+            // the claim UI becomes actionable immediately and auto-claim runs without waiting.
+            if (previous == null || (isComplete && (previous.dropInstanceId.isNullOrBlank() || autoClaimDrops))) {
                 refreshDropsAfterEvent(confirmSessionDropId = update.dropId.takeIf { previous == null })
             }
         }
@@ -7138,6 +7157,7 @@ class ChatViewModel(
                         currentSession,
                         currentSessionKey = "$sessionToken:${this@ChatViewModel.streamId.orEmpty()}",
                         channelGameId = channelGameId,
+                        completedRewardIds = completedRewardCampaignAndDropIds(),
                         isSessionCurrent = {
                             isActiveWatchCreditSession() &&
                                 dropsStreamLive &&
@@ -7197,9 +7217,9 @@ class ChatViewModel(
                                         safeDrops.map { drop ->
                                             if (drop.sessionOnly && drop.id == progress.dropId) {
                                                 drop.copy(
-                                                    currentMinutesWatched = maxOf(
-                                                        drop.currentMinutesWatched,
-                                                        previousProgress,
+                                                    currentMinutesWatched = clampMinutesWatched(
+                                                        maxOf(drop.currentMinutesWatched, previousProgress),
+                                                        drop.requiredMinutesWatched,
                                                     ),
                                                 )
                                             } else {

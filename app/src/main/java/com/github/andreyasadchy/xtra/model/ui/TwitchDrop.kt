@@ -32,12 +32,17 @@ data class TwitchDrop(
     val campaignStartTime: String? = null,
     val campaignEndTime: String? = null,
     val imageSource: TwitchDropImageSource = TwitchDropImageSource.ORIGINAL,
+    @Transient
+    val isRewardCampaign: Boolean = false,
 ) {
+    val displayedCurrentMinutesWatched: Int
+        get() = clampMinutesWatched(currentMinutesWatched, requiredMinutesWatched)
+
     val progressPercent: Int
         get() = if (requiredMinutesWatched <= 0) {
             0
         } else {
-            ((currentMinutesWatched * 100) / requiredMinutesWatched)
+            ((displayedCurrentMinutesWatched * 100) / requiredMinutesWatched)
                 .coerceIn(0, 100)
         }
 
@@ -107,8 +112,13 @@ data class TwitchChannelDrop(
     val isEventBased: Boolean,
 ) {
     val isWatchTimeDrop: Boolean
-        get() = !isEventBased && requiredMinutesWatched > 0
+        get() = requiredMinutesWatched > 0 && requiredSubs == 0
 
     val isSubscriptionDrop: Boolean
         get() = requiredSubs > 0
+}
+
+fun clampMinutesWatched(current: Int, required: Int): Int {
+    val nonNegative = current.coerceAtLeast(0)
+    return if (required > 0) nonNegative.coerceAtMost(required) else nonNegative
 }

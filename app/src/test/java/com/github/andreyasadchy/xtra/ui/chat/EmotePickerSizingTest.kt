@@ -48,6 +48,52 @@ class EmotePickerSizingTest {
     }
 
     @Test
+    fun minChatHeightReservesVisibleMessagesAboveEmotePicker() {
+        val minChat = effectiveEmotePickerMinChatHeight(
+            hostHeight = 400,
+            fixedContentHeight = 48,
+            tabHeight = 48,
+            pickerMargins = 0,
+            desiredMinChatHeight = 112,
+        )
+        assertEquals(112, minChat)
+        assertEquals(
+            192,
+            calculateEmotePickerPagerHeight(
+                hostHeight = 400,
+                fixedContentHeight = 48,
+                tabHeight = 48,
+                pickerMargins = 0,
+                maxHeight = 300,
+                minChatHeight = minChat,
+            ),
+        )
+    }
+
+    @Test
+    fun tightHostSplitsRemainingSpaceSoNeitherChatNorPickerCollapses() {
+        val minChat = effectiveEmotePickerMinChatHeight(
+            hostHeight = 256,
+            fixedContentHeight = 48,
+            tabHeight = 48,
+            pickerMargins = 0,
+            desiredMinChatHeight = 112,
+        )
+        assertEquals(80, minChat)
+        assertEquals(
+            80,
+            calculateEmotePickerPagerHeight(
+                hostHeight = 256,
+                fixedContentHeight = 48,
+                tabHeight = 48,
+                pickerMargins = 0,
+                maxHeight = 300,
+                minChatHeight = minChat,
+            ),
+        )
+    }
+
+    @Test
     fun resultNeverBecomesNegative() {
         assertEquals(
             0,

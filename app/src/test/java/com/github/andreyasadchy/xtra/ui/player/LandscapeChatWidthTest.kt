@@ -37,4 +37,11 @@ class LandscapeChatWidthTest {
         assertEquals(96, landscapeChatWidthForAvailableWidth(320, 30))
         assertEquals(1, landscapeChatWidthForAvailableWidth(1, 70))
     }
+
+    @Test
+    fun `narrow landscape chat temporarily expands when emote picker opens`() {
+        assertEquals(36, effectiveLandscapeChatPercent(configuredPercent = 20, emoteMenuOpen = true))
+        assertEquals(42, effectiveLandscapeChatPercent(configuredPercent = 42, emoteMenuOpen = true))
+        assertEquals(20, effectiveLandscapeChatPercent(configuredPercent = 20, emoteMenuOpen = false))
+    }
 }

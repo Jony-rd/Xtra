@@ -179,6 +179,7 @@ abstract class Media3PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFr
     private var isPortrait = false
     var isMaximized = true
     private var isChatOpen = true
+    private var isChatEmoteMenuOpen = false
     private var pipChatRequested = false
     private var pipChatPreferenceListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
     private var isKeyboardShown = false
@@ -2685,6 +2686,7 @@ abstract class Media3PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFr
     }
 
     private fun hideChatLayout() {
+        isChatEmoteMenuOpen = false
         with(binding) {
             playerLayout.updateLayoutParams<FrameLayout.LayoutParams> {
                 width = ViewGroup.LayoutParams.MATCH_PARENT
@@ -2808,11 +2810,25 @@ abstract class Media3PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFr
         chatFragment?.setOverlayBackgroundOpacityPercent(overlayOpacity)
     }
 
+    fun onChatEmoteMenuVisibilityChanged(visible: Boolean) {
+        if (isChatEmoteMenuOpen == visible) return
+        isChatEmoteMenuOpen = visible
+        val currentContext = context ?: return
+        if (_binding == null || isPortrait || !isMaximized || !isChatOpen || currentContext.isTelevision() || phoneChatOverlayEnabled(currentContext)) {
+            return
+        }
+        applyPhoneChatPresentation(true)
+    }
+
     private fun effectiveLandscapeChatWidth(): Int {
         if (chatWidthLandscape <= 0) return 0
         val availableWidth = binding.slidingLayout.width - binding.slidingLayout.paddingLeft - binding.slidingLayout.paddingRight
         if (availableWidth <= 0) return chatWidthLandscape
-        val percentage = requireContext().prefs().getInt(C.CHAT_WIDTH_PERCENT, 30)
+        val configuredPercent = requireContext().prefs().getInt(C.CHAT_WIDTH_PERCENT, 30)
+        val percentage = effectiveLandscapeChatPercent(
+            configuredPercent = configuredPercent,
+            emoteMenuOpen = isChatEmoteMenuOpen && !phoneChatOverlayEnabled(requireContext()),
+        )
         return landscapeChatWidthForAvailableWidth(availableWidth, percentage)
     }
 
@@ -5617,6 +5633,7 @@ abstract class Media3PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFr
     }
 
     override fun onDestroyView() {
+        isChatEmoteMenuOpen = false
         pipChatPreferenceListener?.let { context?.prefs()?.unregisterOnSharedPreferenceChangeListener(it) }
         pipChatPreferenceListener = null
         swipeGestureController?.release(restoreBrightness = activity?.isChangingConfigurations != true)

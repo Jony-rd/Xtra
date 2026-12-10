@@ -83,6 +83,7 @@ import com.github.andreyasadchy.xtra.model.ui.WatchStreak
 import com.github.andreyasadchy.xtra.model.ui.WatchStreakShareResult
 import com.github.andreyasadchy.xtra.ui.channel.ChannelPagerFragmentDirections
 import com.github.andreyasadchy.xtra.ui.channel.ChannelPagerFragment
+import com.github.andreyasadchy.xtra.ui.multiview.MultiviewFragment
 import com.github.andreyasadchy.xtra.ui.chat.ChatViewModel.Companion.ChatViewModelFactory
 import com.github.andreyasadchy.xtra.ui.drops.DropImageDialog
 import com.github.andreyasadchy.xtra.ui.drops.StreamDropsBottomSheet
@@ -2662,12 +2663,19 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         }
     }
 
+    private fun notifyHostEmoteMenuVisibility(visible: Boolean) {
+        (parentFragment as? Media3PlayerFragment)?.onChatEmoteMenuVisibilityChanged(visible)
+        (parentFragment as? MultiviewFragment)?.onChatEmoteMenuVisibilityChanged(visible)
+    }
+
     fun toggleEmoteMenu(enable: Boolean) {
         if (enable) {
             binding.emoteMenu.visibility = View.VISIBLE
+            notifyHostEmoteMenuVisibility(true)
             binding.emoteMenu.post { updateEmotePickerHeight() }
         } else {
             binding.emoteMenu.visibility = View.GONE
+            notifyHostEmoteMenuVisibility(false)
         }
         refreshBackPressedCallback()
     }
@@ -3207,12 +3215,20 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         val pickerMargins = verticalMargins(currentBinding.emoteMenu) +
             verticalMargins(pickerTabLayout) +
             verticalMargins(currentBinding.viewPager)
+        val minChatHeight = effectiveEmotePickerMinChatHeight(
+            hostHeight = contentColumn.measuredHeight,
+            fixedContentHeight = fixedContentHeight,
+            tabHeight = tabHeight,
+            pickerMargins = pickerMargins,
+            desiredMinChatHeight = resources.getDimensionPixelSize(R.dimen.emote_picker_min_chat_height),
+        )
         val targetHeight = calculateEmotePickerPagerHeight(
             hostHeight = contentColumn.measuredHeight,
             fixedContentHeight = fixedContentHeight,
             tabHeight = tabHeight,
             pickerMargins = pickerMargins,
             maxHeight = resources.getDimensionPixelSize(R.dimen.emote_picker_max_height),
+            minChatHeight = minChatHeight,
         )
         if (currentBinding.viewPager.layoutParams.height != targetHeight) {
             currentBinding.viewPager.updateLayoutParams<ViewGroup.LayoutParams> {
@@ -3492,6 +3508,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
             channelId = channelId,
             channelLogin = channelLogin,
             channelName = args.getString(KEY_CHANNEL_NAME) ?: channelLogin,
+            gameId = viewModel.currentLivePlaybackGameId(channelId, channelLogin),
             dropsAvailable = true,
         )
         StreamDropsBottomSheet.show(this, stream)
@@ -3568,7 +3585,15 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 getString(R.string.drops_tap_to_claim),
             ).joinToString(" · ")
             drop != null -> {
-                val base = "${drop.currentMinutesWatched}/${drop.requiredMinutesWatched}m (${drop.progressPercent}%)"
+                val base = if (drop.isRewardCampaign &&
+                    drop.displayedCurrentMinutesWatched == 0 &&
+                    !drop.isClaimed &&
+                    !drop.isClaimable
+                ) {
+                    getString(R.string.drops_badge_reward_subtitle, drop.requiredMinutesWatched)
+                } else {
+                    "${drop.displayedCurrentMinutesWatched}/${drop.requiredMinutesWatched}m (${drop.progressPercent}%)"
+                }
                 if (state.tierTotal > 1) {
                     "$base · ${getString(R.string.drops_meta_tier, state.tierIndex, state.tierTotal)}"
                 } else {
@@ -3702,12 +3727,17 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
             (now - state.lastDropAdvanceAtElapsedMs) >= 180_000L
         val persistentStall = state.pingsSinceDropAdvance >= 3 || stalledByTime
         val recentSuccessElapsed = status?.lastSuccessAtElapsedMs?.let { now - it } ?: 0L
+        val suppressRewardAdvanceStall = drop != null &&
+            drop.isRewardCampaign &&
+            drop.displayedCurrentMinutesWatched == 0 &&
+            state.lastHermesProgressAtElapsedMs == null
         val syncDelayed = status != null &&
             !isMultiviewNonFocus &&
             status.mode == WatchCreditStatusMode.COUNTING &&
             drop != null &&
             !drop.isClaimable &&
             !drop.isClaimed &&
+            !suppressRewardAdvanceStall &&
             status.lastSuccessAtElapsedMs != null &&
             (
                 persistentStall ||
@@ -3716,7 +3746,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                             (
                                 state.pingsSinceDropAdvance >= 2 ||
                                     (
-                                        drop.currentMinutesWatched == 0 &&
+                                        drop.displayedCurrentMinutesWatched == 0 &&
                                             status.consecutiveOkPings >= 2 &&
                                             state.lastHermesProgressAtElapsedMs == null &&
                                             !sessionOnThisChannel
@@ -3813,7 +3843,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
             drop?.isClaimable == true -> getString(R.string.drops_pill_claim)
             drop != null -> getString(
                 R.string.drops_pill_progress,
-                drop.currentMinutesWatched,
+                drop.displayedCurrentMinutesWatched,
                 drop.requiredMinutesWatched,
                 pillRateSymbol,
             )
@@ -3842,9 +3872,9 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         val metaParts = buildList {
             add(getString(if (wsConnected) R.string.drops_meta_ws_ok else R.string.drops_meta_ws_wait))
             if (drop != null && !drop.isClaimable && !drop.isClaimed &&
-                drop.requiredMinutesWatched > drop.currentMinutesWatched
+                drop.requiredMinutesWatched > drop.displayedCurrentMinutesWatched
             ) {
-                add(getString(R.string.drops_meta_eta_mins, drop.requiredMinutesWatched - drop.currentMinutesWatched))
+                add(getString(R.string.drops_meta_eta_mins, drop.requiredMinutesWatched - drop.displayedCurrentMinutesWatched))
             }
             formatDropCampaignEndShort(state.activeCampaignEndTime)?.let { endText ->
                 add(getString(R.string.drops_meta_ends, endText))
@@ -4696,6 +4726,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
     }
 
     override fun onDestroyView() {
+        notifyHostEmoteMenuVisibility(false)
         usernameAutocompleteActive = false
         viewModel.setChatUsernameAutocompleteActive(false)
         pinnedMessageTimerJob?.cancel()

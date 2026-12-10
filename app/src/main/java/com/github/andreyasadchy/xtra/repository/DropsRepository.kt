@@ -14,6 +14,9 @@ import com.github.andreyasadchy.xtra.model.ui.TwitchChannelDrop
 import com.github.andreyasadchy.xtra.model.ui.TwitchDrop
 import com.github.andreyasadchy.xtra.model.ui.TwitchDropCampaign
 import com.github.andreyasadchy.xtra.model.ui.TwitchDropImageSource
+import com.github.andreyasadchy.xtra.model.ui.clampMinutesWatched
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import com.github.andreyasadchy.xtra.util.C
 import com.github.andreyasadchy.xtra.util.TwitchApiHelper
 import com.github.andreyasadchy.xtra.util.chat.CurrentDropSessionResult
@@ -89,6 +92,11 @@ class DropsRepository(
     private val campaignDetailsSemaphore = Semaphore(1)
     private val channelDropCatalog = ExpiringSingleFlightCache<String, List<TwitchChannelDropCampaign>>(
         ttlMillis = CHANNEL_CATALOG_CACHE_MILLIS,
+        scope = channelDropScope,
+        loadSemaphore = channelDropSemaphore,
+    )
+    private val rewardDropCatalog = ExpiringSingleFlightCache<String, List<TwitchChannelDropCampaign>>(
+        ttlMillis = REWARD_CATALOG_CACHE_MILLIS,
         scope = channelDropScope,
         loadSemaphore = channelDropSemaphore,
     )
@@ -351,12 +359,52 @@ class DropsRepository(
         }
     }
 
+    private suspend fun refreshRewardDropCampaigns(force: Boolean = false): List<TwitchChannelDropCampaign> {
+        val headers = TwitchApiHelper.getGQLHeaders(context, true)
+        if (headers[C.HEADER_TOKEN].isNullOrBlank()) return emptyList()
+        val key = currentUserId() ?: "viewer"
+        val networkLibrary = context.prefs().getString(C.NETWORK_LIBRARY, C.OKHTTP)
+        return rewardDropCatalog.get(key, force) {
+            try {
+                val body = graphQLRepository.executeRawOperation(
+                    networkLibrary = networkLibrary,
+                    headers = headers,
+                    operationName = "ViewerDropsDashboard",
+                    query = CHAT_IDENTITY_CAMPAIGNS_QUERY,
+                    variables = buildJsonObject {
+                        put("fetchRewardCampaigns", true)
+                    },
+                ).toString()
+                GqlDropsParser.parseRewardCampaigns(body)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w(TAG, "Unable to load reward Drop campaigns (${error::class.simpleName})")
+                null
+            }
+        } ?: emptyList()
+    }
+
+    suspend fun refreshStreamDropsSheetCatalog(
+        channelId: String?,
+        channelGameId: String? = null,
+        force: Boolean = false,
+    ): List<TwitchChannelDropCampaign>? {
+        val available = refreshChannelDropCatalog(channelId, force = force) ?: return null
+        val normalizedGameId = channelGameId?.takeIf { it.isNotBlank() } ?: return available
+        val matchingRewards = refreshRewardDropCampaigns(force = force)
+            .filter { campaign -> channelCampaignMatchesGame(campaign, normalizedGameId) }
+        if (matchingRewards.isEmpty()) return available
+        return (available + matchingRewards).distinctBy(TwitchChannelDropCampaign::id)
+    }
+
     suspend fun refreshChannelDropsSummary(
         channelId: String?,
         currentSession: CurrentDropSessionResult? = null,
         currentSessionKey: String? = null,
         isSessionCurrent: () -> Boolean = { true },
         channelGameId: String? = null,
+        completedRewardIds: Set<String> = emptySet(),
     ): ChannelDropsSummary {
         val id = channelId?.takeIf { it.isNotBlank() } ?: return ChannelDropsSummary()
         val headers = TwitchApiHelper.getGQLHeaders(context, true)
@@ -378,10 +426,10 @@ class DropsRepository(
             channelEmptyCatalogAt.remove(cacheKey)
         }
 
-        val matchingGameCampaigns = if (normalizedGameId != null) {
-            available.filter { campaign -> campaign.gameId == normalizedGameId }
-        } else {
-            available
+        val rewardCampaigns = refreshRewardDropCampaigns(force = gameSwitched)
+        val combinedCatalog = (available + rewardCampaigns).distinctBy(TwitchChannelDropCampaign::id)
+        val matchingGameCampaigns = combinedCatalog.filter { campaign ->
+            channelCampaignMatchesGame(campaign, normalizedGameId)
         }
         val catalogWatchEntries = matchingGameCampaigns.flatMap { campaign ->
             campaign.drops.filter(TwitchChannelDrop::isWatchTimeDrop).map { campaign to it }
@@ -413,17 +461,22 @@ class DropsRepository(
                 val inv = inventoryById[catalogDrop.id]
                 val dashPair = dashboardByDropId[catalogDrop.id]
                 val benefit = catalogDrop.benefits.firstOrNull() ?: dashPair?.second?.benefits?.firstOrNull()
-                val sessionMinutes = if (sessionProgress?.dropId == catalogDrop.id) {
-                    sessionProgress.currentMinutesWatched
-                } else {
-                    0
-                }
-                val isClaimed = (inv?.isClaimed == true) || (catalogDrop.id in claimedDropIds)
-                val baseMinutes = maxOf(inv?.currentMinutesWatched ?: 0, sessionMinutes)
                 val requiredMinutes = catalogDrop.requiredMinutesWatched.takeIf { it > 0 }
                     ?: inv?.requiredMinutesWatched
                     ?: 0
-                val finalMinutes = if (isClaimed && requiredMinutes > 0) maxOf(baseMinutes, requiredMinutes) else baseMinutes
+                val sessionMinutes = if (sessionProgress?.dropId == catalogDrop.id) {
+                    clampMinutesWatched(sessionProgress.currentMinutesWatched, requiredMinutes)
+                } else {
+                    0
+                }
+                val isClaimed = (inv?.isClaimed == true) ||
+                    (catalogDrop.id in claimedDropIds) ||
+                    (campaign.isRewardCampaign && (campaign.id in completedRewardIds || catalogDrop.id in completedRewardIds))
+                val baseMinutes = clampMinutesWatched(
+                    maxOf(inv?.currentMinutesWatched ?: 0, sessionMinutes),
+                    requiredMinutes,
+                )
+                val finalMinutes = if (isClaimed && requiredMinutes > 0) requiredMinutes else baseMinutes
                 TwitchDrop(
                     id = catalogDrop.id,
                     campaignId = campaign.id,
@@ -441,6 +494,7 @@ class DropsRepository(
                     campaignStartTime = catalogDrop.startTime ?: campaign.startTime ?: inv?.campaignStartTime,
                     campaignEndTime = catalogDrop.endTime ?: campaign.endTime ?: inv?.campaignEndTime,
                     imageSource = inv?.imageSource ?: TwitchDropImageSource.ORIGINAL,
+                    isRewardCampaign = campaign.isRewardCampaign && inv == null,
                 )
             }
             .sortedWith(compareBy<TwitchDrop> { it.requiredMinutesWatched }.thenBy { it.name.orEmpty() })
@@ -458,9 +512,7 @@ class DropsRepository(
             }
             if (shouldReconcile) {
                 refreshChannelDropCatalog(id, force = true)?.let { refreshed ->
-                    val refreshedCampaigns = if (normalizedGameId != null) {
-                        refreshed.filter { it.gameId == normalizedGameId }
-                    } else refreshed
+                    val refreshedCampaigns = refreshed.filter { channelCampaignMatchesGame(it, normalizedGameId) }
                     val extra = refreshedCampaigns.flatMap { c ->
                         c.drops.filter { it.id == sessionProgress.dropId && it.isWatchTimeDrop }.map { c to it }
                     }.firstOrNull()
@@ -477,13 +529,17 @@ class DropsRepository(
                             imageUrl = benefit?.imageUrl ?: campaign.imageUrl,
                             dropInstanceId = null,
                             sessionOnly = true,
-                            currentMinutesWatched = sessionProgress.currentMinutesWatched,
+                            currentMinutesWatched = clampMinutesWatched(
+                                sessionProgress.currentMinutesWatched,
+                                catalogDrop.requiredMinutesWatched,
+                            ),
                             requiredMinutesWatched = catalogDrop.requiredMinutesWatched,
                             isClaimed = false,
                             benefits = catalogDrop.benefits,
                             campaignStartTime = catalogDrop.startTime ?: campaign.startTime,
                             campaignEndTime = catalogDrop.endTime ?: campaign.endTime,
                             imageSource = TwitchDropImageSource.ORIGINAL,
+                            isRewardCampaign = campaign.isRewardCampaign,
                         )).sortedWith(compareBy<TwitchDrop> { it.requiredMinutesWatched }.thenBy { it.name.orEmpty() })
                     }
                 }
@@ -522,7 +578,7 @@ class DropsRepository(
 
         var available = refreshChannelDropCatalog(id)
             ?: throw IOException("Channel Drops are temporarily unavailable")
-        val matchingGameCampaigns = available.filter { campaign -> campaign.gameId == gameId }
+        val matchingGameCampaigns = available.filter { campaign -> channelCampaignMatchesGame(campaign, gameId) }
         val availableIds = matchingGameCampaigns
             .flatMap { campaign -> campaign.drops.filter(TwitchChannelDrop::isWatchTimeDrop) }
             .mapTo(mutableSetOf(), TwitchChannelDrop::id)
@@ -539,9 +595,9 @@ class DropsRepository(
             return projected.map { drop ->
                 if (drop.id == progress.dropId) {
                     drop.copy(
-                        currentMinutesWatched = maxOf(
-                            drop.currentMinutesWatched,
-                            progress.currentMinutesWatched,
+                        currentMinutesWatched = clampMinutesWatched(
+                            maxOf(drop.currentMinutesWatched, progress.currentMinutesWatched),
+                            drop.requiredMinutesWatched,
                         ),
                     )
                 } else {
@@ -586,7 +642,7 @@ class DropsRepository(
             }
             refreshChannelDropCatalog(id, force = true)?.let { refreshed ->
                 available = refreshed
-                catalogMatches = matchingCatalogDrops(refreshed.filter { campaign -> campaign.gameId == gameId })
+                catalogMatches = matchingCatalogDrops(refreshed.filter { campaign -> channelCampaignMatchesGame(campaign, gameId) })
             }
         }
 
@@ -661,7 +717,10 @@ class DropsRepository(
             imageUrl = benefit?.imageUrl ?: campaign.imageUrl,
             dropInstanceId = null,
             sessionOnly = true,
-            currentMinutesWatched = progress.currentMinutesWatched,
+            currentMinutesWatched = clampMinutesWatched(
+                progress.currentMinutesWatched,
+                catalogDrop.requiredMinutesWatched,
+            ),
             requiredMinutesWatched = catalogDrop.requiredMinutesWatched,
             isClaimed = false,
             benefits = catalogDrop.benefits,
@@ -768,10 +827,13 @@ class DropsRepository(
             if (drop.id != update.dropId) {
                 drop
             } else {
-                val currentMinutes = maxOf(drop.currentMinutesWatched, update.currentMinutesWatched)
                 val requiredMinutes = drop.requiredMinutesWatched.takeIf { it > 0 }
                     ?: update.requiredMinutesWatched
                     ?: drop.requiredMinutesWatched
+                val currentMinutes = clampMinutesWatched(
+                    maxOf(drop.currentMinutesWatched, update.currentMinutesWatched),
+                    requiredMinutes,
+                )
                 if (currentMinutes != drop.currentMinutesWatched ||
                     requiredMinutes != drop.requiredMinutesWatched
                 ) {
@@ -924,7 +986,15 @@ class DropsRepository(
                 DropsInventoryState(authenticated = true)
             } else {
                 DropsInventoryState(
-                    drops = cached.drops.map { it.copy(dropInstanceId = null) },
+                    drops = cached.drops.map {
+                        it.copy(
+                            dropInstanceId = null,
+                            currentMinutesWatched = clampMinutesWatched(
+                                it.currentMinutesWatched,
+                                it.requiredMinutesWatched,
+                            ),
+                        )
+                    },
                     loaded = true,
                     authenticated = true,
                 )
@@ -944,6 +1014,7 @@ class DropsRepository(
             _dashboardError.value = null
             dashboardLoaded = false
             channelDropCatalog.clear()
+            rewardDropCatalog.clear()
             claimedDropIds.clear()
             channelLastGameId.clear()
             channelEmptyCatalogAt.clear()
@@ -993,6 +1064,7 @@ class DropsRepository(
     companion object {
         private const val INVENTORY_CACHE_MILLIS = 45_000L
         private const val CHANNEL_CATALOG_CACHE_MILLIS = 5 * 60_000L
+        private const val REWARD_CATALOG_CACHE_MILLIS = 3 * 60_000L
         private const val CHANNEL_EMPTY_CATALOG_RETRY_MILLIS = 15_000L
         private const val CAMPAIGN_DETAILS_CACHE_MILLIS = 5 * 60_000L
         private const val MAX_CAMPAIGN_DETAILS_CACHE_ENTRIES = 64
@@ -1046,3 +1118,12 @@ internal fun dropsCacheMustReload(
     cachedAccountId: String?,
     userId: String?,
 ): Boolean = !userId.isNullOrBlank() && cachedAccountId != userId
+
+internal fun channelCampaignMatchesGame(
+    campaign: TwitchChannelDropCampaign,
+    normalizedGameId: String?,
+): Boolean {
+    if (normalizedGameId.isNullOrBlank()) return true
+    if (campaign.gameId == normalizedGameId) return true
+    return campaign.gameId.isNullOrBlank() && campaign.isSitewide
+}

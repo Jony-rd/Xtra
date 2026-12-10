@@ -10,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 
 class GqlDropsParserTest {
     @Test
@@ -334,6 +335,118 @@ class GqlDropsParserTest {
         assertEquals("drop-42", update?.dropId)
         assertEquals(true, update?.claimed)
         assertFalse(update.toString().contains("private-data"))
+    }
+
+    @Test
+    fun `inventory and hermes progress clamp current minutes at required minutes`() {
+        val drop = GqlDropsParser.parseInventory(inventoryJson(31, 30, "instance-1"))!!.single()
+        assertEquals(30, drop.currentMinutesWatched)
+        assertEquals(30, drop.displayedCurrentMinutesWatched)
+        assertEquals(100, drop.progressPercent)
+
+        val message = org.json.JSONObject(
+            """
+            {
+              "type": "drop-progress",
+              "drop_id": "drop-99",
+              "data": {
+                "current_progress_min": 31,
+                "required_progress_min": 30
+              }
+            }
+            """.trimIndent(),
+        )
+        val update = GqlDropsParser.parseDropProgressMessage(message)
+        assertEquals(30, update?.currentMinutesWatched)
+    }
+
+    @Test
+    fun `available drops classify watch-gated event drops without subs as watch time drops`() {
+        val body = """
+            {
+              "data": {
+                "channel": {
+                  "viewerDropCampaigns": [{
+                    "id": "camp-watch-event",
+                    "name": "Watch Event",
+                    "game": {"id": "game-dnd", "displayName": "Dungeons & Dragons"},
+                    "eventBasedDrops": [
+                      {"id": "watch-event-drop", "name": "Badge", "requiredMinutesWatched": 15, "requiredSubs": 0},
+                      {"id": "sub-event-drop", "name": "Sub", "requiredMinutesWatched": 0, "requiredSubs": 1}
+                    ]
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val campaigns = GqlDropsParser.parseAvailableDrops(body)!!
+        assertEquals(1, campaigns.size)
+        val drops = campaigns.single().drops
+        assertTrue(drops[0].isWatchTimeDrop)
+        assertFalse(drops[1].isWatchTimeDrop)
+    }
+
+    @Test
+    fun `reward campaigns parse active watch-gated badges and ignore expired or sub-only entries`() {
+        val now = Instant.parse("2026-09-05T00:00:00Z")
+        val body = """
+            {
+              "data": {
+                "currentUser": {"id": "viewer"},
+                "rewardCampaignsAvailableToUser": [
+                  {
+                    "id": "dnd-badge-camp",
+                    "name": "DnD Badge",
+                    "startsAt": "2026-09-01T00:00:00Z",
+                    "endsAt": "2026-09-30T00:00:00Z",
+                    "status": "ACTIVE",
+                    "isSitewide": true,
+                    "game": {"id": "game-dnd", "displayName": "Dungeons & Dragons"},
+                    "image": {"image1xURL": "https://example.com/dnd.png"},
+                    "unlockRequirements": {"minuteWatchedGoal": 30, "subsGoal": 0},
+                    "rewards": [
+                      {
+                        "id": "dnd-badge-reward",
+                        "name": "Dice Badge",
+                        "earnableUntil": "2026-09-30T00:00:00Z",
+                        "thumbnailImage": {"image1xURL": "https://example.com/dice.png"}
+                      }
+                    ]
+                  },
+                  {
+                    "id": "sub-badge-camp",
+                    "name": "Sub Badge",
+                    "startsAt": "2026-09-01T00:00:00Z",
+                    "endsAt": "2026-09-30T00:00:00Z",
+                    "status": "ACTIVE",
+                    "isSitewide": true,
+                    "unlockRequirements": {"minuteWatchedGoal": 0, "subsGoal": 1},
+                    "rewards": [{"id": "sub-reward", "name": "Sub"}]
+                  },
+                  {
+                    "id": "expired-badge-camp",
+                    "name": "Old Badge",
+                    "startsAt": "2026-01-01T00:00:00Z",
+                    "endsAt": "2026-02-01T00:00:00Z",
+                    "status": "EXPIRED",
+                    "unlockRequirements": {"minuteWatchedGoal": 15, "subsGoal": 0},
+                    "rewards": [{"id": "old-reward", "name": "Old"}]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val campaigns = GqlDropsParser.parseRewardCampaigns(body, now)!!
+        assertEquals(1, campaigns.size)
+        val camp = campaigns.single()
+        assertEquals("dnd-badge-camp", camp.id)
+        assertTrue(camp.isRewardCampaign)
+        assertEquals("game-dnd", camp.gameId)
+        assertEquals(30, camp.drops.single().requiredMinutesWatched)
+        assertEquals("dnd-badge-reward", camp.drops.single().id)
+        assertEquals("https://example.com/dice.png", camp.drops.single().benefits.single().imageUrl)
     }
 
     private fun inventoryJson(

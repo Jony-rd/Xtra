@@ -1840,6 +1840,7 @@ Tap to search everywhere</string>
     <string name="live_notification_viewers">%s viewers</string>
     <string name="live_notification_watch">Watch</string>
     <string name="live_notification_chat">Listen</string>
+    <string name="live_notification_multiview">Open in multiview</string>
     <string name="live_notifications">Live notifications</string>
     <string name="live_notifications_summary">Get alerts when followed channels go live. Xtra honors Twitch notification preferences when an authenticated web session is available; otherwise, it monitors all followed channels. Choose how quickly Xtra checks for streams and how much background activity you allow.</string>
     <string name="live_notifications_permission_required">Allow notifications in Android settings to receive live alerts.</string>
@@ -1904,6 +1905,7 @@ Tap to search everywhere</string>
     <string name="settings_live_notification_preview_metered">Load previews on metered networks</string>
     <string name="settings_live_notification_watch_action">Show Watch action</string>
     <string name="settings_live_notification_chat_action">Show Listen action</string>
+    <string name="settings_live_notification_multiview_action">Show Open in multiview action</string>
     <string name="settings_system_media_controls">System media controls</string>
     <string name="settings_system_media_controls_summary">Use richer artwork and metadata in Android media controls.</string>
     <string name="settings_system_media_controls_enabled">Use enhanced system controls</string>
@@ -2616,6 +2618,7 @@ Tap to search everywhere</string>
     <string name="drops_all_claimed_subtitle">%1$d/%2$d claimed</string>
     <string name="drops_wrong_game_title">Switch to %1$s</string>
     <string name="drops_wrong_game_subtitle">Channel has Drops for %1$s</string>
+    <string name="drops_badge_reward_subtitle">Badge drop · Watch %1$d min</string>
     <string name="drops_action_claim">Claim</string>
     <string name="drops_action_focus">Use</string>
     <string name="drops_action_details">Details</string>

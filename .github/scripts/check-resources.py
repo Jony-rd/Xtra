@@ -50,6 +50,11 @@ INTENTIONAL_FALLBACK_RESOURCES = {
     "settings_stream_proxy_urls_summary",
     "settings_stream_proxy_urls_count",
     "settings_stream_proxy_list_help",
+    # Multiview notification and badge-drop callout labels use default English wording
+    # until translated across locales.
+    "live_notification_multiview",
+    "settings_live_notification_multiview_action",
+    "drops_badge_reward_subtitle",
     "settings_stream_proxy_list_empty",
     "settings_stream_proxy_add_url",
     "settings_stream_proxy_edit_url",
