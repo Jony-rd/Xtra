@@ -2159,6 +2159,11 @@ Tap to search everywhere</string>
     <string name="drops_search_active">Search Drops: %1$s</string>
     <string name="drops_search_no_matches">No Drops match your search</string>
     <string name="stream_drops_available_summary">%1$d Drops available · %2$d in progress</string>
+    <string name="stream_drops_available_summary_ready">%1$d Drops available · %2$d in progress · %3$d ready to claim</string>
+    <string name="stream_drops_not_started">Not started</string>
+    <string name="stream_drops_minutes_left">Watching · %1$d min left</string>
+    <string name="stream_drops_day_complete">Day complete</string>
+    <string name="stream_drops_days_complete">%1$d of %2$d days complete</string>
     <string name="drops_ends_in">Ends in %1$s</string>
     <string name="drops_campaign_rewards">%1$d rewards</string>
     <string name="stream_drops_campaign_image">Campaign artwork for %s</string>
