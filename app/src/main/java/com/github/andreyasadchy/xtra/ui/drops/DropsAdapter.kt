@@ -339,7 +339,7 @@ class DropsAdapter(
                 campaign.drops.flatMap { drop ->
                     val prefix = listOfNotNull(drop.dayLabel, drop.dropTypeLabel).joinToString(" · ")
                     drop.benefits.ifEmpty {
-                        listOf(TwitchDropBenefit(drop.name ?: "Drop", null))
+                        listOf(TwitchDropBenefit(drop.name ?: binding.root.context.getString(R.string.drops), null))
                     }.map { benefit ->
                         benefit.copy(
                             name = benefit.name?.let { name ->

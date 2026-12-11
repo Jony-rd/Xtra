@@ -445,13 +445,14 @@ internal object GqlDropsParser {
             val campaignImage = campaign.optJSONObject("image")?.optionalString("image1xURL", "imageURL")
             val rewardsArray = campaign.optJSONArray("rewards").objects()
             val drops = if (rewardsArray.isNotEmpty()) {
-                // Twitch runs multi-reward recap campaigns as one reward per day (Day 1, Day 2...).
-                // A single reward, or a campaign with day windows, never gets a made-up day number.
-                rewardsArray.mapIndexedNotNull { rewardIndex, reward ->
-                    val rewardId = reward.optionalString("id") ?: return@mapIndexedNotNull null
+                // Rewards of a reward campaign have no day windows. Their order is a watch-time
+                // tier, not a day, so never invent a day number here. A real "Day N" in a name
+                // still shows through dayLabel.
+                rewardsArray.mapNotNull { reward ->
+                    val rewardId = reward.optionalString("id") ?: return@mapNotNull null
                     val earnableUntil = reward.optionalString("earnableUntil")
                     val earnableInstant = earnableUntil?.toInstantOrNull()
-                    if (earnableInstant != null && earnableInstant <= now) return@mapIndexedNotNull null
+                    if (earnableInstant != null && earnableInstant <= now) return@mapNotNull null
 
                     val rewardName = reward.optionalString("name") ?: campaignName
                     val rewardImage = reward.optJSONObject("thumbnailImage")?.optionalString("image1xURL", "imageURL")
@@ -470,7 +471,6 @@ internal object GqlDropsParser {
                         requiredSubs = 0,
                         benefits = benefits,
                         isEventBased = false,
-                        dayIndex = if (rewardsArray.size > 1) rewardIndex + 1 else null,
                     )
                 }.distinctBy(TwitchChannelDrop::id)
             } else {

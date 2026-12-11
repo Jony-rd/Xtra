@@ -94,9 +94,7 @@ data class TwitchDrop(
     val isBadge: Boolean
         get() = benefits.any { it.isBadge } ||
             name?.contains("badge", ignoreCase = true) == true ||
-            name?.contains("recap", ignoreCase = true) == true ||
-            campaignName?.contains("badge", ignoreCase = true) == true ||
-            campaignName?.contains("recap", ignoreCase = true) == true
+            name?.contains("recap", ignoreCase = true) == true
 
     /**
      * Only a badge is named. Twitch gives no reliable type for other rewards, and many
@@ -119,7 +117,7 @@ data class TwitchDrop(
         get() = listOfNotNull(
             dayLabel,
             dropTypeLabel,
-            if (isClaimed) "CLAIMED" else null,
+            if (isClaimed) "Claimed" else null,
         ).joinToString(" · ")
 }
 
