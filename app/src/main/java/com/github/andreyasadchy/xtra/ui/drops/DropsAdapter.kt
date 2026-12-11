@@ -22,7 +22,9 @@ import com.github.andreyasadchy.xtra.R
 import com.github.andreyasadchy.xtra.BuildConfig
 import com.github.andreyasadchy.xtra.databinding.ItemDropBinding
 import com.github.andreyasadchy.xtra.databinding.ItemDropRewardBinding
+import com.github.andreyasadchy.xtra.databinding.ItemGlobalBadgeBinding
 import com.github.andreyasadchy.xtra.model.ui.TwitchDrop
+import com.github.andreyasadchy.xtra.model.ui.TwitchGlobalBadge
 import com.github.andreyasadchy.xtra.model.ui.TwitchDropBenefit
 import com.github.andreyasadchy.xtra.model.ui.TwitchDropCampaign
 import com.github.andreyasadchy.xtra.model.ui.TwitchDropImageSource
@@ -33,6 +35,7 @@ sealed interface DropsRow {
     data class Section(val title: String) : DropsRow
     data class Drop(val value: TwitchDrop) : DropsRow
     data class Campaign(val value: TwitchDropCampaign) : DropsRow
+    data class Badge(val value: TwitchGlobalBadge) : DropsRow
 }
 
 class DropsAdapter(
@@ -48,6 +51,7 @@ class DropsAdapter(
             oldItem is DropsRow.Section && newItem is DropsRow.Section -> oldItem.title == newItem.title
             oldItem is DropsRow.Drop && newItem is DropsRow.Drop -> oldItem.value.id == newItem.value.id
             oldItem is DropsRow.Campaign && newItem is DropsRow.Campaign -> oldItem.value.id == newItem.value.id
+            oldItem is DropsRow.Badge && newItem is DropsRow.Badge -> oldItem.value.id == newItem.value.id
             else -> false
         }
 
@@ -146,8 +150,11 @@ class DropsAdapter(
         }
     }
 
-    override fun getItemViewType(position: Int): Int =
-        if (rows[position] is DropsRow.Section) SECTION else CARD
+    override fun getItemViewType(position: Int): Int = when (rows[position]) {
+        is DropsRow.Section -> SECTION
+        is DropsRow.Badge -> BADGE
+        else -> CARD
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder =
         if (viewType == SECTION) {
@@ -160,6 +167,8 @@ class DropsAdapter(
                     ),
                 )
             }) {}
+        } else if (viewType == BADGE) {
+            BadgeViewHolder(ItemGlobalBadgeBinding.inflate(LayoutInflater.from(parent.context), parent, false))
         } else {
             DropViewHolder(ItemDropBinding.inflate(LayoutInflater.from(parent.context), parent, false))
         }
@@ -199,6 +208,7 @@ class DropsAdapter(
                 onImageClick,
                 bindImages = !stateOnly,
             )
+            is DropsRow.Badge -> (holder as BadgeViewHolder).bind(row.value)
             is DropsRow.Campaign -> (holder as DropViewHolder).bind(
                 row.value,
                 row.value.id in expandedCampaignIds,
@@ -444,9 +454,44 @@ class DropsAdapter(
     private infix fun Set<String>.xor(other: Set<String>): Set<String> =
         (this - other) + (other - this)
 
+    private class BadgeViewHolder(private val binding: ItemGlobalBadgeBinding) : RecyclerView.ViewHolder(binding.root) {
+        fun bind(badge: TwitchGlobalBadge) {
+            val context = binding.root.context
+            binding.title.text = badge.title
+            binding.requirement.text = listOfNotNull(
+                when {
+                    badge.watchTimeOnly && badge.requiredMinutes > 0 ->
+                        context.getString(R.string.badge_requirement_watch, badge.requiredMinutes)
+                    badge.requiredSubs > 0 -> context.getString(R.string.badge_requirement_subs)
+                    badge.isCollection -> context.getString(R.string.badge_requirement_collection)
+                    else -> null
+                },
+                badge.repeatTimes?.let { context.getString(R.string.badge_requirement_days, it) },
+            ).joinToString(" · ")
+            binding.requirement.isVisible = binding.requirement.text.isNotBlank()
+            binding.detail.text = listOfNotNull(
+                badge.gameName,
+                when {
+                    badge.channelLogin != null -> context.getString(R.string.badge_channel, badge.channelLogin)
+                    badge.channelCount > 0 -> context.getString(R.string.badge_channel_count, badge.channelCount)
+                    else -> context.getString(R.string.badge_channels_any)
+                },
+                formatDropRemaining(context, badge.endAt),
+            ).joinToString(" · ")
+            binding.image.contentDescription = badge.title
+            val image = badge.imageUrl
+            if (image.isNullOrBlank()) {
+                binding.image.setImageResource(R.drawable.ic_drops)
+            } else {
+                binding.image.load(image)
+            }
+        }
+    }
+
     private companion object {
         const val SECTION = 0
         const val CARD = 1
+        const val BADGE = 2
         const val STATE = "state"
     }
 }

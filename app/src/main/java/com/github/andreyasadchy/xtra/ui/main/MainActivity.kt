@@ -120,6 +120,7 @@ import com.github.andreyasadchy.xtra.util.TwitchApiHelper
 import com.github.andreyasadchy.xtra.util.UiInteractionGovernor
 import com.github.andreyasadchy.xtra.util.PerfFrameMetricsDiagnostics
 import com.github.andreyasadchy.xtra.util.PlaybackRuntimeDiagnostic
+import com.github.andreyasadchy.xtra.util.badges.BadgeAlertScheduler
 import com.github.andreyasadchy.xtra.util.updater.UpdateCheckScheduler
 import com.github.andreyasadchy.xtra.util.updater.UpdateState
 import com.github.andreyasadchy.xtra.ui.update.UpdateDetailsBottomSheet
@@ -365,6 +366,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         UpdateCheckScheduler.schedule(this)
+        BadgeAlertScheduler.schedule(this)
         LiveNotificationScheduler.migrateMode(this)
         applyTheme()
         binding = ActivityMainBinding.inflate(layoutInflater)

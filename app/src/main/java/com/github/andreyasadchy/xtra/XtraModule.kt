@@ -24,6 +24,7 @@ import com.github.andreyasadchy.xtra.repository.ChannelSortRepository
 import com.github.andreyasadchy.xtra.repository.ChannelStreamStartsRepository
 import com.github.andreyasadchy.xtra.repository.GameSortRepository
 import com.github.andreyasadchy.xtra.repository.GraphQLRepository
+import com.github.andreyasadchy.xtra.repository.BadgeLibraryRepository
 import com.github.andreyasadchy.xtra.repository.DropsRepository
 import com.github.andreyasadchy.xtra.repository.EmoteUsageRepository
 import com.github.andreyasadchy.xtra.repository.HelixRepository
@@ -752,6 +753,10 @@ class XtraModule(private val application: Application) {
 
     val dropsRepository by lazy {
         DropsRepository(application, graphQLRepository, metadataCache, diagnosticsLogger)
+    }
+
+    val badgeLibraryRepository by lazy {
+        BadgeLibraryRepository(application, okHttpClient)
     }
 
     val twitchPrivateGqlClient by lazy {

@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.github.andreyasadchy.xtra.model.ui.TwitchDrop
 import com.github.andreyasadchy.xtra.model.ui.TwitchDropCampaign
+import com.github.andreyasadchy.xtra.repository.BadgeLibraryRepository
+import com.github.andreyasadchy.xtra.repository.BadgeLibraryState
 import com.github.andreyasadchy.xtra.repository.DropsInventoryState
 import com.github.andreyasadchy.xtra.repository.DropsPageRepository
 import kotlinx.coroutines.CancellationException
@@ -32,11 +34,15 @@ data class DropsPageUiState(
     val claimingDropId: String? = null,
     val campaignDetailsLoading: Set<String> = emptySet(),
     val campaignDetailsLoaded: Set<String> = emptySet(),
+    val badges: BadgeLibraryState = BadgeLibraryState(),
 )
 
 data class DropsClaimResult(val success: Boolean)
 
-class DropsViewModel(private val repository: DropsPageRepository) : ViewModel() {
+class DropsViewModel(
+    private val repository: DropsPageRepository,
+    private val badgeRepository: BadgeLibraryRepository,
+) : ViewModel() {
     private val _uiState = MutableStateFlow(DropsPageUiState())
     val uiState: StateFlow<DropsPageUiState> = _uiState.asStateFlow()
     private val claimEvents = Channel<DropsClaimResult>(Channel.BUFFERED)
@@ -59,6 +65,11 @@ class DropsViewModel(private val repository: DropsPageRepository) : ViewModel() 
                     error = _uiState.value.inventory.error ?: repository.dashboardError.value,
                     dashboardError = repository.dashboardError.value,
                 )
+            }
+        }
+        viewModelScope.launch {
+            badgeRepository.state.collectLatest { badges ->
+                _uiState.update { it.copy(badges = badges) }
             }
         }
         viewModelScope.launch {
@@ -127,6 +138,12 @@ class DropsViewModel(private val repository: DropsPageRepository) : ViewModel() 
             }
         }.also { job ->
             job.invokeOnCompletion { refreshJob = null }
+        }
+    }
+
+    fun refreshBadges(force: Boolean = true) {
+        viewModelScope.launch {
+            badgeRepository.refresh(force = force)
         }
     }
 
@@ -219,9 +236,13 @@ class DropsViewModel(private val repository: DropsPageRepository) : ViewModel() 
     }
 
     companion object {
-        fun factory(repository: DropsPageRepository) = object : ViewModelProvider.Factory {
+        fun factory(
+            repository: DropsPageRepository,
+            badgeRepository: BadgeLibraryRepository,
+        ) = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = DropsViewModel(repository) as T
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                DropsViewModel(repository, badgeRepository) as T
         }
     }
 }

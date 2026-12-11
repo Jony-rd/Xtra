@@ -70,7 +70,10 @@ class DropsFragment : Fragment(), Scrollable {
         }
     }
     private val viewModel: DropsViewModel by viewModels {
-        DropsViewModel.factory((requireActivity().application as XtraApp).xtraModule.dropsRepository)
+        DropsViewModel.factory(
+            (requireActivity().application as XtraApp).xtraModule.dropsRepository,
+            (requireActivity().application as XtraApp).xtraModule.badgeLibraryRepository,
+        )
     }
     private lateinit var adapter: DropsAdapter
     private var selectedTab = TAB_INVENTORY
@@ -198,6 +201,7 @@ class DropsFragment : Fragment(), Scrollable {
         binding.tabs.addTab(binding.tabs.newTab().setText(R.string.drops_inventory_tab))
         binding.tabs.addTab(binding.tabs.newTab().setText(R.string.drops_all_campaigns_tab))
         binding.tabs.addTab(binding.tabs.newTab().setText(R.string.drops_social_badge_tab))
+        binding.tabs.addTab(binding.tabs.newTab().setText(R.string.drops_badges_tab))
         binding.searchView.setQuery(dropsQuery, false)
         binding.searchView.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
             override fun onQueryTextSubmit(query: String): Boolean {
@@ -230,6 +234,7 @@ class DropsFragment : Fragment(), Scrollable {
         binding.tabs.addOnTabSelectedListener(object : com.google.android.material.tabs.TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: com.google.android.material.tabs.TabLayout.Tab) {
                 selectedTab = tab.position
+                if (selectedTab == TAB_BADGES) viewModel.refreshBadges(force = false)
                 render(viewModel.uiState.value)
             }
 
@@ -251,13 +256,15 @@ class DropsFragment : Fragment(), Scrollable {
         // fragment's tab state before the first render so the tab label and rows cannot diverge.
         binding.tabs.getTabAt(selectedTab)?.select()
         binding.retryButton.setOnClickListener {
-            if (selectedTab == TAB_SOCIAL_BADGE) {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TWITCH_DROPS_URL)))
-            } else {
-                viewModel.refresh()
+            when (selectedTab) {
+                TAB_SOCIAL_BADGE -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TWITCH_DROPS_URL)))
+                TAB_BADGES -> viewModel.refreshBadges()
+                else -> viewModel.refresh()
             }
         }
-        binding.swipeRefresh.setOnRefreshListener { viewModel.refresh() }
+        binding.swipeRefresh.setOnRefreshListener {
+            if (selectedTab == TAB_BADGES) viewModel.refreshBadges() else viewModel.refresh()
+        }
         binding.swipeRefresh.setOnChildScrollUpCallback { _, _ ->
             binding.recyclerView.canScrollVertically(-1) || binding.appBar.top < binding.root.paddingTop
         }
@@ -359,11 +366,13 @@ class DropsFragment : Fragment(), Scrollable {
     }
 
     private fun render(state: DropsPageUiState) {
+        val badgeTab = selectedTab == TAB_BADGES
         binding.autoClaim.isVisible = selectedTab == TAB_INVENTORY
-        binding.summary.isVisible =
-            selectedTab == TAB_INVENTORY && state.inventory.authenticated
+        binding.summary.isVisible = badgeTab ||
+            (selectedTab == TAB_INVENTORY && state.inventory.authenticated)
         binding.swipeRefresh.isRefreshing = state.inventory.refreshing ||
-            (selectedTab == TAB_ALL_CAMPAIGNS && state.campaignsRefreshing)
+            (selectedTab == TAB_ALL_CAMPAIGNS && state.campaignsRefreshing) ||
+            (badgeTab && state.badges.loading)
         val safeInventory = if (state.inventory.error == null) {
             state.inventory.drops
         } else {
@@ -374,10 +383,13 @@ class DropsFragment : Fragment(), Scrollable {
         val allRows = when (selectedTab) {
             TAB_ALL_CAMPAIGNS -> campaignRows(state)
             TAB_SOCIAL_BADGE -> emptyList()
+            TAB_BADGES -> badgeRows(state)
             else -> inventoryRows(drops)
         }
         val rows = filterRows(allRows, dropsQuery)
-        if (state.inventory.authenticated) {
+        if (badgeTab) {
+            binding.summary.text = getString(R.string.drops_badges_summary, state.badges.badges.size)
+        } else if (state.inventory.authenticated) {
             binding.summary.text = getString(
                 R.string.drops_summary,
                 drops.count(TwitchDrop::isClaimable),
@@ -394,6 +406,7 @@ class DropsFragment : Fragment(), Scrollable {
         }
         val loading = when (selectedTab) {
             TAB_ALL_CAMPAIGNS -> !state.campaignsLoaded && state.campaignsRefreshing
+            TAB_BADGES -> state.badges.loading && !state.badges.loaded
             else -> !state.inventory.loaded && state.inventory.refreshing
         }
         binding.loading.isVisible = loading
@@ -401,6 +414,7 @@ class DropsFragment : Fragment(), Scrollable {
         val relevantError = when (selectedTab) {
             TAB_ALL_CAMPAIGNS -> state.dashboardError
             TAB_SOCIAL_BADGE -> null
+            TAB_BADGES -> state.badges.error
             else -> state.inventory.error
         }
         binding.retryButton.isVisible = socialBadge || (!loading &&
@@ -412,6 +426,8 @@ class DropsFragment : Fragment(), Scrollable {
             relevantError == null
         if (binding.emptyText.isVisible) {
             binding.emptyText.text = when {
+                badgeTab && dropsQuery.isNotBlank() -> getString(R.string.drops_search_no_matches)
+                badgeTab -> getString(R.string.drops_badges_empty)
                 !state.inventory.authenticated -> getString(R.string.drops_sign_in_required)
                 selectedTab == TAB_SOCIAL_BADGE -> getString(R.string.drops_social_badge_unavailable)
                 dropsQuery.isNotBlank() -> getString(R.string.drops_search_no_matches)
@@ -487,6 +503,13 @@ class DropsFragment : Fragment(), Scrollable {
         drops.filter { !it.isClaimed && !it.isClaimable }.takeIf { it.isNotEmpty() }?.let {
             add(DropsRow.Section(getString(R.string.drops_in_progress_section).uppercase()))
             it.forEach { drop -> add(DropsRow.Drop(drop)) }
+        }
+    }
+
+    private fun badgeRows(state: DropsPageUiState): List<DropsRow> = buildList {
+        state.badges.badges.takeIf { it.isNotEmpty() }?.let { badges ->
+            add(DropsRow.Section(getString(R.string.drops_badges_section).uppercase()))
+            badges.forEach { badge -> add(DropsRow.Badge(badge)) }
         }
     }
 
@@ -603,6 +626,11 @@ class DropsFragment : Fragment(), Scrollable {
                     pendingSection = null
                     result += row
                 }
+                is DropsRow.Badge -> if (row.value.searchableText.contains(query, ignoreCase = true)) {
+                    pendingSection?.let(result::add)
+                    pendingSection = null
+                    result += row
+                }
             }
         }
         return result
@@ -627,6 +655,7 @@ class DropsFragment : Fragment(), Scrollable {
         const val TAB_INVENTORY = 0
         const val TAB_ALL_CAMPAIGNS = 1
         const val TAB_SOCIAL_BADGE = 2
+        const val TAB_BADGES = 3
         const val SELECTED_TAB = "selected_drops_tab"
         const val SEARCH_QUERY = "drops_search_query"
         const val TWITCH_DROPS_URL = "https://www.twitch.tv/drops"

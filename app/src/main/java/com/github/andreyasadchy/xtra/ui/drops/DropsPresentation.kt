@@ -47,7 +47,7 @@ internal fun formatDropRemaining(
 }
 
 internal fun restoreDropsTab(savedTab: Int?): Int =
-    savedTab?.coerceIn(0, 2) ?: 0
+    savedTab?.coerceIn(0, 3) ?: 0
 
 internal fun channelOffersCampaign(
     availableIds: Set<String>,
