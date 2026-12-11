@@ -98,8 +98,12 @@ data class TwitchDrop(
             campaignName?.contains("badge", ignoreCase = true) == true ||
             campaignName?.contains("recap", ignoreCase = true) == true
 
-    val dropTypeLabel: String
-        get() = if (isBadge) "BADGE" else "IN-GAME ITEM"
+    /**
+     * Only a badge is named. Twitch gives no reliable type for other rewards, and many
+     * badge names do not contain the word "badge", so guessing "in-game item" is wrong.
+     */
+    val dropTypeLabel: String?
+        get() = if (isBadge) "Badge" else null
 
     val dayLabel: String?
         get() {
@@ -149,8 +153,8 @@ data class TwitchDropCatalogItem(
             name?.contains("badge", ignoreCase = true) == true ||
             name?.contains("recap", ignoreCase = true) == true
 
-    val dropTypeLabel: String
-        get() = if (isBadge) "BADGE" else "IN-GAME ITEM"
+    val dropTypeLabel: String?
+        get() = if (isBadge) "Badge" else null
 
     val dayLabel: String?
         get() {
@@ -200,8 +204,8 @@ data class TwitchChannelDrop(
             name?.contains("badge", ignoreCase = true) == true ||
             name?.contains("recap", ignoreCase = true) == true
 
-    val dropTypeLabel: String
-        get() = if (isBadge) "BADGE" else "IN-GAME ITEM"
+    val dropTypeLabel: String?
+        get() = if (isBadge) "Badge" else null
 
     val dayLabel: String?
         get() {

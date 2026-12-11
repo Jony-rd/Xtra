@@ -596,7 +596,7 @@ private class StreamDropsAdapter(
             drop: TwitchChannelDrop,
             showDay: Boolean,
         ): String = buildList {
-            add(drop.dropTypeLabel)
+            drop.dropTypeLabel?.let { add(it) }
             if (showDay) drop.dayLabel?.let { add(it) }
             if (drop.requiredSubs > 0) {
                 add(context.resources.getQuantityString(R.plurals.stream_drops_sub_requirement, drop.requiredSubs, drop.requiredSubs))
