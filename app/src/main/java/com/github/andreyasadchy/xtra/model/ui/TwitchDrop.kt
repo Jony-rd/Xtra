@@ -48,6 +48,11 @@ data class TwitchDrop(
     val imageSource: TwitchDropImageSource = TwitchDropImageSource.ORIGINAL,
     @Transient
     val isRewardCampaign: Boolean = false,
+    // Windows of this specific drop. A multi-day campaign has one window per day.
+    val dropStartTime: String? = null,
+    val dropEndTime: String? = null,
+    // 1-based day of the campaign that this drop belongs to, from Twitch's own windows.
+    val dayIndex: Int? = null,
 ) {
     val displayedCurrentMinutesWatched: Int
         get() = clampMinutesWatched(currentMinutesWatched, requiredMinutesWatched)
@@ -79,18 +84,21 @@ data class TwitchDrop(
 
     val dayLabel: String?
         get() {
+            dayIndex?.takeIf { it > 0 }?.let { return "Day $it" }
             val text = "${name.orEmpty()} ${campaignName.orEmpty()}"
-            val regex = "Day\s*(\d+)".toRegex(RegexOption.IGNORE_CASE)
+            val regex = "Day\\s*(\\d+)".toRegex(RegexOption.IGNORE_CASE)
             val match = regex.find(text)
             return match?.let { "Day ${it.groupValues[1]}" }
         }
-}
 
-@Serializable
-data class TwitchDropBenefit(
-    val name: String?,
-    val imageUrl: String?,
-)
+    /** Everything the user needs to know about one drop, in one short line. */
+    val infoLabel: String
+        get() = listOfNotNull(
+            dayLabel,
+            dropTypeLabel,
+            if (isClaimed) "CLAIMED" else null,
+        ).joinToString(" · ")
+}
 
 @Serializable
 data class TwitchDropCampaign(
@@ -113,7 +121,25 @@ data class TwitchDropCatalogItem(
     val name: String?,
     val requiredMinutesWatched: Int,
     val benefits: List<TwitchDropBenefit>,
-)
+    val startTime: String? = null,
+    val endTime: String? = null,
+    val dayIndex: Int? = null,
+) {
+    val isBadge: Boolean
+        get() = benefits.any { it.isBadge } ||
+            name?.contains("badge", ignoreCase = true) == true ||
+            name?.contains("recap", ignoreCase = true) == true
+
+    val dropTypeLabel: String
+        get() = if (isBadge) "BADGE" else "IN-GAME ITEM"
+
+    val dayLabel: String?
+        get() {
+            dayIndex?.takeIf { it > 0 }?.let { return "Day $it" }
+            val match = "Day\\s*(\\d+)".toRegex(RegexOption.IGNORE_CASE).find(name.orEmpty())
+            return match?.let { "Day ${it.groupValues[1]}" }
+        }
+}
 
 data class TwitchChannelDropCampaign(
     val id: String,
@@ -142,6 +168,7 @@ data class TwitchChannelDrop(
     val requiredSubs: Int,
     val benefits: List<TwitchDropBenefit>,
     val isEventBased: Boolean,
+    val dayIndex: Int? = null,
 ) {
     val isWatchTimeDrop: Boolean
         get() = requiredMinutesWatched > 0 && requiredSubs == 0
@@ -159,9 +186,8 @@ data class TwitchChannelDrop(
 
     val dayLabel: String?
         get() {
-            val text = name.orEmpty()
-            val regex = "Day\s*(\d+)".toRegex(RegexOption.IGNORE_CASE)
-            val match = regex.find(text)
+            dayIndex?.takeIf { it > 0 }?.let { return "Day $it" }
+            val match = "Day\\s*(\\d+)".toRegex(RegexOption.IGNORE_CASE).find(name.orEmpty())
             return match?.let { "Day ${it.groupValues[1]}" }
         }
 }

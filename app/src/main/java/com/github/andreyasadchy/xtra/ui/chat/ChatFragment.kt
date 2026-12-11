@@ -3593,11 +3593,12 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 } else {
                     "${drop.displayedCurrentMinutesWatched}/${drop.requiredMinutesWatched}m (${drop.progressPercent}%)"
                 }
-                if (state.tierTotal > 1) {
+                val tiered = if (state.tierTotal > 1) {
                     "$base · ${getString(R.string.drops_meta_tier, state.tierIndex, state.tierTotal)}"
                 } else {
                     base
                 }
+                listOfNotNull(drop.infoLabel.takeIf { it.isNotBlank() }, tiered).joinToString(" · ")
             }
             allClaimed -> getString(R.string.drops_all_claimed_subtitle, state.claimedWatchDrops, state.totalWatchDrops)
             wrongGame -> getString(R.string.drops_wrong_game_subtitle, state.categoryMismatchGameName.orEmpty())
@@ -3617,6 +3618,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
             ?: arguments?.getString(KEY_CHANNEL_LOGIN)
             ?: getString(R.string.live)
         val mvSummary = state.multiviewSummary
+        // This state is already the credit of THIS channel only (or null). No cross-tile guess.
         val twitchSession = state.twitchSession
         val sessionOnThisChannel = twitchSession != null && WatchCreditTracker.matchesChannel(
             twitchSession.channelId,
@@ -3624,30 +3626,25 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
             state.channelId ?: arguments?.getString(KEY_CHANNEL_ID),
             currentLogin,
         )
-
-        val targetLogin = when {
-            mvSummary != null && !mvSummary.isCurrentChannelFocus ->
-                mvSummary.dropsFocusChannelLogin ?: currentLogin
-            twitchSession != null && !sessionOnThisChannel && !twitchSession.channelLogin.isNullOrBlank() ->
-                twitchSession.channelLogin
-            else -> currentLogin
-        }
         val dropsPriorityOff = mvSummary != null && mvSummary.dropsFocusChannelLogin == null
-        val showTargetAsOther = (mvSummary != null && !dropsPriorityOff && !mvSummary.isCurrentChannelFocus) ||
-            (twitchSession != null && !sessionOnThisChannel && !twitchSession.channelLogin.isNullOrBlank())
+        val otherChannelLogin = when {
+            mvSummary != null && !mvSummary.isCurrentChannelFocus -> mvSummary.dropsFocusChannelLogin
+            twitchSession != null && !sessionOnThisChannel -> twitchSession.channelLogin
+            else -> null
+        }
 
         dropCreditTargetView?.apply {
             text = when {
                 dropsPriorityOff -> getString(R.string.drops_credit_target_off)
-                showTargetAsOther -> getString(R.string.drops_credit_target_other, targetLogin)
-                sessionOnThisChannel || state.watchStatus?.mode == WatchCreditStatusMode.COUNTING ->
-                    getString(R.string.drops_credit_target_you, currentLogin)
-                else -> getString(R.string.drops_credit_target_checking, currentLogin)
+                !otherChannelLogin.isNullOrBlank() ->
+                    getString(R.string.drops_credit_target_other, otherChannelLogin)
+                sessionOnThisChannel -> getString(R.string.drops_credit_target_you, currentLogin)
+                else -> getString(R.string.drops_credit_target_checking)
             }
             setTextColor(
                 when {
                     dropsPriorityOff -> 0xFF94A3B8.toInt()
-                    showTargetAsOther -> 0xFFFBBF24.toInt()
+                    !otherChannelLogin.isNullOrBlank() -> 0xFFFBBF24.toInt()
                     sessionOnThisChannel -> 0xFF86EFAC.toInt()
                     else -> 0xFFCBD5E1.toInt()
                 },
@@ -3874,6 +3871,11 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 drop.requiredMinutesWatched > drop.displayedCurrentMinutesWatched
             ) {
                 add(getString(R.string.drops_meta_eta_mins, drop.requiredMinutesWatched - drop.displayedCurrentMinutesWatched))
+            }
+            if (drop != null && !drop.isClaimed) {
+                formatDropCampaignEndShort(drop.dropEndTime)?.let { endText ->
+                    add(getString(R.string.drops_ends_in, endText))
+                }
             }
             formatDropCampaignEndShort(state.activeCampaignEndTime)?.let { endText ->
                 add(getString(R.string.drops_meta_ends, endText))

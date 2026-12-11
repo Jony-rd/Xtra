@@ -129,6 +129,11 @@ class WatchCreditTracker(
     private val _twitchDropSession = MutableStateFlow<TwitchDropSessionSnapshot?>(null)
     val twitchDropSession: StateFlow<TwitchDropSessionSnapshot?> = _twitchDropSession.asStateFlow()
 
+    // Twitch credits one channel at a time for the whole account. Keep the last known
+    // session per channel, so no chat can show another tile's credit.
+    private val _dropSessions = MutableStateFlow<Map<String, TwitchDropSessionSnapshot>>(emptyMap())
+    val dropSessions: StateFlow<Map<String, TwitchDropSessionSnapshot>> = _dropSessions.asStateFlow()
+
     private val _lastHermesDropEventAtElapsedMs = MutableStateFlow<Long?>(null)
     val lastHermesDropEventAtElapsedMs: StateFlow<Long?> = _lastHermesDropEventAtElapsedMs.asStateFlow()
 
@@ -868,7 +873,7 @@ class WatchCreditTracker(
         val now = SystemClock.elapsedRealtime()
         _lastHermesDropEventAtElapsedMs.value = now
         val attributed = inferSessionChannel(channelId, channelLogin)
-        _twitchDropSession.value = TwitchDropSessionSnapshot(
+        val snapshot = TwitchDropSessionSnapshot(
             dropId = dropId,
             currentMinutesWatched = clampMinutesWatched(currentMinutesWatched, requiredMinutesWatched ?: 0),
             requiredMinutesWatched = requiredMinutesWatched,
@@ -876,6 +881,9 @@ class WatchCreditTracker(
             channelLogin = attributed.second,
             observedAtElapsedMs = now,
         )
+        if (isCurrentDropCreditChannel(attributed.first, attributed.second)) {
+            storeDropSession(attributed.first, attributed.second, snapshot)
+        }
     }
 
     fun recordCurrentDropSession(
@@ -885,20 +893,86 @@ class WatchCreditTracker(
         queriedChannelId: String?,
         queriedChannelLogin: String?,
     ) {
+        // The query is account-wide. Only keep it for a channel that really earns credit now,
+        // otherwise a guest or Views-only tile would show a credit that it does not have.
+        if (!isCurrentDropCreditChannel(queriedChannelId, queriedChannelLogin)) {
+            forgetDropSession(queriedChannelId, queriedChannelLogin)
+            return
+        }
         val now = SystemClock.elapsedRealtime()
-        val attributed = inferSessionChannel(queriedChannelId, queriedChannelLogin)
-        _twitchDropSession.value = TwitchDropSessionSnapshot(
-            dropId = dropId,
-            currentMinutesWatched = clampMinutesWatched(currentMinutesWatched, requiredMinutesWatched ?: 0),
-            requiredMinutesWatched = requiredMinutesWatched,
-            channelId = attributed.first,
-            channelLogin = attributed.second,
-            observedAtElapsedMs = now,
+        storeDropSession(
+            queriedChannelId,
+            queriedChannelLogin,
+            TwitchDropSessionSnapshot(
+                dropId = dropId,
+                currentMinutesWatched = clampMinutesWatched(currentMinutesWatched, requiredMinutesWatched ?: 0),
+                requiredMinutesWatched = requiredMinutesWatched,
+                channelId = queriedChannelId,
+                channelLogin = queriedChannelLogin,
+                observedAtElapsedMs = now,
+            ),
         )
+    }
+
+    fun dropSessionForChannel(channelId: String?, channelLogin: String?): TwitchDropSessionSnapshot? {
+        if (focusKey(channelId, channelLogin) == null) return null
+        return _dropSessions.value.entries.firstOrNull {
+            matchesChannelKey(it.key, channelId, channelLogin)
+        }?.value
     }
 
     fun clearTwitchDropSession() {
         _twitchDropSession.value = null
+        _dropSessions.value = emptyMap()
+    }
+
+    private fun storeDropSession(
+        channelId: String?,
+        channelLogin: String?,
+        snapshot: TwitchDropSessionSnapshot,
+    ) {
+        val key = focusKey(channelId, channelLogin) ?: return
+        _dropSessions.update { current ->
+            current.filterKeys { !matchesChannelKey(it, channelId, channelLogin) } + (key to snapshot)
+        }
+        _twitchDropSession.value = snapshot
+    }
+
+    private fun forgetDropSession(channelId: String?, channelLogin: String?) {
+        if (focusKey(channelId, channelLogin) == null) return
+        _dropSessions.update { current ->
+            current.filterKeys { !matchesChannelKey(it, channelId, channelLogin) }
+        }
+    }
+
+    /** True only when this channel is really sending watch minutes for Drops. */
+    private fun isCurrentDropCreditChannel(channelId: String?, channelLogin: String?): Boolean {
+        val status = statusForChannel(channelId, channelLogin)
+        if (status == null) {
+            // Before the first heartbeat, trust only the active single-player channel.
+            val single = primaryPlaybackWatchState.state.value?.metadata ?: return false
+            return single.contentType == ViewingPlaybackMetadata.CONTENT_TYPE_LIVE &&
+                matchesChannel(
+                    single.normalizedChannelId,
+                    single.channelLogin,
+                    channelId,
+                    channelLogin,
+                )
+        }
+        if (status.inMultiview &&
+            (!status.isSignedInView || !isMultiviewChannelCreditEligible(channelId, channelLogin))
+        ) {
+            return false
+        }
+        return when (status.mode) {
+            WatchCreditStatusMode.STARTING,
+            WatchCreditStatusMode.COUNTING,
+            WatchCreditStatusMode.PING_FAILED,
+            WatchCreditStatusMode.PAUSED_REWIND,
+            WatchCreditStatusMode.PAUSED_CAP,
+            WatchCreditStatusMode.MISSING_STREAM_ID -> true
+            else -> false
+        }
     }
 
     fun reconcileDropAdvanceProgress(
@@ -929,24 +1003,17 @@ class WatchCreditTracker(
         fallbackChannelId: String?,
         fallbackChannelLogin: String?,
     ): Pair<String?, String?> {
-        val single = primaryPlaybackWatchState.state.value?.metadata
-        if (single != null && single.contentType == ViewingPlaybackMetadata.CONTENT_TYPE_LIVE) {
-            val singleId = single.normalizedChannelId
-            val singleLogin = single.channelLogin
-            if (!singleId.isNullOrBlank() || !singleLogin.isNullOrBlank()) {
-                return singleId to singleLogin
-            }
+        // Never guess. A Hermes drop-progress event has no channel, so use the channel that
+        // most recently sent a successful watch minute. Fall back only for a proven channel.
+        if (isCurrentDropCreditChannel(fallbackChannelId, fallbackChannelLogin)) {
+            return fallbackChannelId to fallbackChannelLogin
         }
-        val mvStreams = _activeMultiviewStreams.value
-        if (mvStreams.isNotEmpty()) {
-            val priorityStream = mvStreams.firstOrNull {
-                isDropsPriorityChannel(it.channelId, it.channelLogin)
-            } ?: mvStreams.firstOrNull()
-            if (priorityStream != null) {
-                return priorityStream.channelId to priorityStream.channelLogin
-            }
-        }
-        return (fallbackChannelId ?: single?.normalizedChannelId) to (fallbackChannelLogin ?: single?.channelLogin)
+        val best = _channelStatuses.value.values
+            .filter { it.lastSuccessAtElapsedMs != null }
+            .filter { isCurrentDropCreditChannel(it.channelId, it.channelLogin) }
+            .maxByOrNull { it.lastSuccessAtElapsedMs ?: 0L }
+        if (best != null) return best.channelId to best.channelLogin
+        return fallbackChannelId to fallbackChannelLogin
     }
 
     fun statusForChannel(channelId: String?, channelLogin: String?): ChannelWatchCreditStatus? {

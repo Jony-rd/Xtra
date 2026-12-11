@@ -5106,7 +5106,7 @@ class ChatViewModel(
             channelId = expectedChannelId,
             channelLogin = expectedChannelLogin,
             watchStatus = watchCreditTracker()?.statusForChannel(expectedChannelId, expectedChannelLogin),
-            twitchSession = watchCreditTracker()?.twitchDropSession?.value,
+            twitchSession = watchCreditTracker()?.dropSessionForChannel(expectedChannelId, expectedChannelLogin),
             lastHermesProgressAtElapsedMs = watchCreditTracker()?.lastHermesDropEventAtElapsedMs?.value,
             hermesLiveSyncConnected = _hermesDropsConnected.value,
             lastDropAdvanceAtElapsedMs = initialAdvance?.lastAdvanceAtElapsedMs,
@@ -5397,7 +5397,8 @@ class ChatViewModel(
                                 tierTotal = summary.tierTotal,
                                 catalogSettled = true,
                                 watchStatus = statusSnap ?: currentState.watchStatus,
-                                twitchSession = tracker?.twitchDropSession?.value ?: currentState.twitchSession,
+                                // Per-channel truth. Never reuse another channel's credit.
+                                twitchSession = tracker?.dropSessionForChannel(expectedChannelId, expectedChannelLogin),
                                 lastHermesProgressAtElapsedMs = tracker?.lastHermesDropEventAtElapsedMs?.value
                                     ?: currentState.lastHermesProgressAtElapsedMs,
                                 channelId = expectedChannelId,

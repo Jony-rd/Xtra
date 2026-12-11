@@ -73,9 +73,12 @@ internal object GqlDropsParser {
                 val gameImageUrl = game?.optionalString("boxArtURL")
 
                 val drops = campaign.optJSONArray("timeBasedDrops") ?: continue
+                val dropObjects = drops.objects()
+                val dayStarts = dropWindowStarts(dropObjects)
+                val campaignStart = campaign.optionalString("startTime", "startDate", "startAt")
+                val campaignEnd = campaign.optionalString("endTime", "endDate", "endAt")
 
-                for (dropIndex in 0 until drops.length()) {
-                    val drop = drops.optJSONObject(dropIndex) ?: continue
+                for (drop in dropObjects) {
                     val id = drop.optionalString("id") ?: continue
                     val self = drop.optJSONObject("self")
 
@@ -86,6 +89,8 @@ internal object GqlDropsParser {
 
                     val benefits = parseBenefits(drop)
                     val benefit = benefits.firstOrNull()
+                    val dropStart = drop.optionalString("startAt", "startTime", "startDate")
+                    val dropEnd = drop.optionalString("endAt", "endTime", "endDate")
 
                     add(
                         TwitchDrop(
@@ -108,8 +113,11 @@ internal object GqlDropsParser {
                                 isClaimed =
                                     self?.optBoolean("isClaimed", false) == true,
                                 benefits = benefits,
-                                campaignStartTime = campaign.optionalString("startTime", "startDate"),
-                                campaignEndTime = campaign.optionalString("endTime", "endDate"),
+                                campaignStartTime = campaignStart,
+                                campaignEndTime = campaignEnd,
+                                dropStartTime = dropStart,
+                                dropEndTime = dropEnd,
+                                dayIndex = dayIndexFor(dropStart, campaignStart, dayStarts),
                             ),
                     )
                 }
@@ -155,7 +163,10 @@ internal object GqlDropsParser {
                 val drops = campaign.optJSONArray("timeBasedDrops")
                     ?: campaign.optJSONArray("drops")
                     ?: JSONArray()
-                val catalog = parseCatalogDrops(drops)
+                val catalog = parseCatalogDrops(
+                    drops,
+                    campaign.optionalString("startTime", "startDate", "startAt"),
+                )
                 add(
                     TwitchDropCampaign(
                         id = id,
@@ -190,7 +201,8 @@ internal object GqlDropsParser {
 
         val game = campaign.optJSONObject("game")
         val drops = campaign.optJSONArray("timeBasedDrops") ?: JSONArray()
-        val catalog = parseCatalogDrops(drops)
+        val campaignStart = campaign.optionalString("startTime", "startDate", "startAt")
+        val catalog = parseCatalogDrops(drops, campaignStart)
         val campaignImage = campaign.optionalString(
             "imageURL",
             "imageUrl",
@@ -250,6 +262,9 @@ internal object GqlDropsParser {
             benefits = mergeBenefits(first.benefits, second.benefits),
             campaignStartTime = first.campaignStartTime ?: second.campaignStartTime,
             campaignEndTime = first.campaignEndTime ?: second.campaignEndTime,
+            dropStartTime = first.dropStartTime ?: second.dropStartTime,
+            dropEndTime = first.dropEndTime ?: second.dropEndTime,
+            dayIndex = first.dayIndex ?: second.dayIndex,
             isRewardCampaign = first.isRewardCampaign || second.isRewardCampaign,
         )
     }
@@ -281,6 +296,9 @@ internal object GqlDropsParser {
         name = first.name ?: second.name,
         requiredMinutesWatched = maxOf(first.requiredMinutesWatched, second.requiredMinutesWatched),
         benefits = mergeBenefits(first.benefits, second.benefits),
+        startTime = first.startTime ?: second.startTime,
+        endTime = first.endTime ?: second.endTime,
+        dayIndex = first.dayIndex ?: second.dayIndex,
     )
 
     private fun mergeBenefits(
@@ -343,6 +361,7 @@ internal object GqlDropsParser {
             val game = campaign.optJSONObject("game")
             val summary = campaign.optJSONObject("summary")
             val localizedContent = campaign.optJSONObject("localizedContent")
+            val dayStarts = dropWindowStarts(campaign.optJSONArray("timeBasedDrops").objects())
             val drops = buildList {
                 listOf(
                     "timeBasedDrops" to false,
@@ -362,6 +381,11 @@ internal object GqlDropsParser {
                                     (drop.optionalInt("requiredSubs") ?: 0).coerceAtLeast(0),
                                 benefits = parseBenefits(drop),
                                 isEventBased = isEventBased,
+                                dayIndex = dayIndexFor(
+                                    drop.optionalString("startAt", "startTime", "startDate"),
+                                    campaign.optionalString("startAt", "startTime", "startDate"),
+                                    dayStarts,
+                                ),
                             ),
                         )
                     }
@@ -618,17 +642,51 @@ internal object GqlDropsParser {
                 )
             }
 
-    private fun parseCatalogDrops(drops: JSONArray): List<TwitchDropCatalogItem> =
-        drops.objects().mapNotNull { drop ->
+    private fun parseCatalogDrops(
+        drops: JSONArray,
+        campaignStart: String? = null,
+    ): List<TwitchDropCatalogItem> {
+        val objects = drops.objects()
+        val dayStarts = dropWindowStarts(objects)
+        return objects.mapNotNull { drop ->
             val id = drop.optionalString("id") ?: return@mapNotNull null
+            val startTime = drop.optionalString("startAt", "startTime", "startDate")
             TwitchDropCatalogItem(
                 id = id,
                 name = drop.optionalString("name"),
                 requiredMinutesWatched =
                     (drop.optionalInt("requiredMinutesWatched") ?: 0).coerceAtLeast(0),
                 benefits = parseBenefits(drop),
+                startTime = startTime,
+                endTime = drop.optionalString("endAt", "endTime", "endDate"),
+                dayIndex = dayIndexFor(startTime, campaignStart, dayStarts),
             )
         }
+    }
+
+    /** Distinct drop window starts of one campaign, in order. Each start is one campaign day. */
+    private fun dropWindowStarts(drops: List<JSONObject>): List<Instant> =
+        drops.mapNotNull {
+            it.optionalString("startAt", "startTime", "startDate")?.toInstantOrNull()
+        }.distinct().sorted()
+
+    private fun dayIndexFor(
+        startAt: String?,
+        campaignStart: String?,
+        dayStarts: List<Instant>,
+    ): Int? {
+        val start = startAt?.toInstantOrNull() ?: return null
+        // Several day windows present: their order in the campaign is the day number.
+        if (dayStarts.size >= 2) {
+            val index = dayStarts.indexOf(start)
+            if (index >= 0) return index + 1
+        }
+        // One window only: fall back to the campaign start plus full 24-hour days.
+        val campaign = campaignStart?.toInstantOrNull() ?: return null
+        val seconds = java.time.Duration.between(campaign, start).seconds
+        if (seconds < 0L) return null
+        return (seconds / 86_400L).toInt() + 1
+    }
 
     private fun findObject(root: JSONObject, key: String): JSONObject? {
         if (root.has(key)) return root.optJSONObject(key)

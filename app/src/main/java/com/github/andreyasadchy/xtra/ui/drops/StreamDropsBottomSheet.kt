@@ -196,7 +196,8 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
         val inProgress = campaigns.sumOf { campaign ->
             campaign.drops.count { drop ->
                 inventory.firstOrNull { it.id == drop.id }?.let { accountDrop ->
-                    !accountDrop.isClaimed && accountDrop.displayedCurrentMinutesWatched > 0
+                    !accountDrop.isClaimed &&
+                        (accountDrop.displayedCurrentMinutesWatched > 0 || accountDrop.isClaimable)
                 } == true
             }
         }
@@ -424,6 +425,7 @@ private class StreamDropsAdapter(
                 add(context.resources.getQuantityString(R.plurals.stream_drops_sub_requirement, drop.requiredSubs, drop.requiredSubs))
             }
             if (isEmpty() && drop.isEventBased) add(context.getString(R.string.stream_drops_event_requirement))
+            formatDropRemaining(context, drop.endTime)?.let { add(it) }
         }.joinToString(" · ")
     }
 

@@ -2159,6 +2159,8 @@ Tap to search everywhere</string>
     <string name="drops_search_active">Search Drops: %1$s</string>
     <string name="drops_search_no_matches">No Drops match your search</string>
     <string name="stream_drops_available_summary">%1$d Drops available · %2$d in progress</string>
+    <string name="drops_ends_in">Ends in %1$s</string>
+    <string name="drops_campaign_rewards">%1$d rewards</string>
     <string name="stream_drops_campaign_image">Campaign artwork for %s</string>
     <string name="stream_drops_filter">Filter streams by these Drops</string>
     <string name="stream_drops_image_hint">Tap an image to view it full screen</string>
@@ -2623,8 +2625,8 @@ Tap to search everywhere</string>
     <string name="drops_action_focus">Use</string>
     <string name="drops_action_details">Details</string>
     <string name="drops_credit_target_you">Crediting @%1$s</string>
-    <string name="drops_credit_target_other">Crediting @%1$s</string>
-    <string name="drops_credit_target_checking">Syncing @%1$s…</string>
+    <string name="drops_credit_target_other">Not credited here · @%1$s is credited</string>
+    <string name="drops_credit_target_checking">Counting here · waiting for Twitch</string>
     <string name="drops_status_counting">Earning Drops · next check in %1$s</string>
     <string name="drops_status_views_only">Views only · next check in %1$s (tap Use for Drops)</string>
     <string name="drops_status_buffering">Buffering (still counting) · next %1$s</string>

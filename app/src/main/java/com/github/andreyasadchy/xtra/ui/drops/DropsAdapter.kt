@@ -228,11 +228,14 @@ class DropsAdapter(
                 .distinct()
                 .ifEmpty { listOfNotNull(drop.rewardName ?: drop.name ?: drop.campaignName) }
                 .joinToString(", ")
-            val tagText = listOfNotNull(drop.dayLabel, drop.dropTypeLabel).joinToString(" · ")
+            val tagText = listOfNotNull(
+                drop.dayLabel,
+                drop.dropTypeLabel,
+                if (drop.isClaimed) binding.root.context.getString(R.string.drops_claimed) else null,
+            ).joinToString(" · ")
             binding.subtitle.text = listOfNotNull(
                 tagText.takeIf { it.isNotBlank() },
                 drop.campaignName,
-                "${drop.displayedCurrentMinutesWatched}/${drop.requiredMinutesWatched} min",
             ).joinToString(" · ")
             if (bindImages) {
                 bindRewards(
@@ -245,13 +248,21 @@ class DropsAdapter(
             binding.progress.isVisible = true
             binding.progress.progress = drop.progressPercent
             binding.progressLabel.isVisible = true
-            binding.progressLabel.text = binding.root.context.getString(
+            val progressText = binding.root.context.getString(
                 R.string.drops_progress_accessibility,
                 drop.displayedCurrentMinutesWatched,
                 drop.requiredMinutesWatched,
                 drop.progressPercent,
             )
-            binding.progress.contentDescription = binding.progressLabel.text
+            val endText = if (drop.isClaimed) null else formatDropRemaining(
+                binding.root.context,
+                drop.dropEndTime ?: drop.campaignEndTime,
+            )
+            binding.progressLabel.text = listOfNotNull(
+                "${drop.displayedCurrentMinutesWatched}/${drop.requiredMinutesWatched} min",
+                endText,
+            ).joinToString(" · ")
+            binding.progress.contentDescription = progressText
             binding.claimButton.isVisible = drop.isClaimable
             binding.claimButton.isEnabled = claimingDropId == null
             binding.claimButton.text = if (claimingDropId == drop.id) {
@@ -318,16 +329,23 @@ class DropsAdapter(
             binding.title.text = campaign.name ?: campaign.gameName ?: binding.root.context.getString(R.string.drops)
             binding.subtitle.text = listOfNotNull(
                 campaign.gameName,
-                campaign.startTime.formatCampaignTime(binding.root.context)
-                    ?.let { binding.root.context.getString(R.string.source_vod_start, it) },
-                campaign.endTime.formatCampaignTime(binding.root.context)
-                    ?.let { binding.root.context.getString(R.string.source_vod_end, it) },
+                if (campaign.drops.isNotEmpty()) {
+                    binding.root.context.getString(R.string.drops_campaign_rewards, campaign.drops.size)
+                } else null,
+                formatDropRemaining(binding.root.context, campaign.endTime),
             ).joinToString(" · ")
             val rewardsVisible = expanded && !detailsLoading
             val rewards = if (rewardsVisible) {
                 campaign.drops.flatMap { drop ->
+                    val prefix = listOfNotNull(drop.dayLabel, drop.dropTypeLabel).joinToString(" · ")
                     drop.benefits.ifEmpty {
                         listOf(TwitchDropBenefit(drop.name ?: "Drop", null))
+                    }.map { benefit ->
+                        benefit.copy(
+                            name = benefit.name?.let { name ->
+                                if (prefix.isBlank()) name else "$prefix · $name"
+                            } ?: prefix.takeIf { it.isNotBlank() },
+                        )
                     }
                 }
             } else emptyList()
