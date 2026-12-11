@@ -409,11 +409,14 @@ private class StreamDropsAdapter(
         inventoryById: Map<String, TwitchDrop>,
     ): Int {
         val states = campaign.drops.mapNotNull { inventoryById[it.id] }
+        val allClaimed = campaign.drops.isNotEmpty() &&
+            campaign.drops.all { inventoryById[it.id]?.isClaimed == true }
         return when {
             states.any { it.isClaimable } -> 0
             states.any { !it.isClaimed && it.displayedCurrentMinutesWatched > 0 } -> 1
-            states.any { !it.isClaimed } -> 2
-            else -> 3
+            // No inventory row yet means not started, not finished.
+            allClaimed -> 3
+            else -> 2
         }
     }
 

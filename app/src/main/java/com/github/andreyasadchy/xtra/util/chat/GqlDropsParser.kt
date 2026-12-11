@@ -117,7 +117,7 @@ internal object GqlDropsParser {
                                 campaignEndTime = campaignEnd,
                                 dropStartTime = dropStart,
                                 dropEndTime = dropEnd,
-                                dayIndex = dayIndexFor(dropStart, campaignStart, dayStarts),
+                                dayIndex = dayIndexFor(dropStart, dayStarts),
                             ),
                     )
                 }
@@ -163,10 +163,7 @@ internal object GqlDropsParser {
                 val drops = campaign.optJSONArray("timeBasedDrops")
                     ?: campaign.optJSONArray("drops")
                     ?: JSONArray()
-                val catalog = parseCatalogDrops(
-                    drops,
-                    campaign.optionalString("startTime", "startDate", "startAt"),
-                )
+                val catalog = parseCatalogDrops(drops)
                 add(
                     TwitchDropCampaign(
                         id = id,
@@ -202,7 +199,7 @@ internal object GqlDropsParser {
         val game = campaign.optJSONObject("game")
         val drops = campaign.optJSONArray("timeBasedDrops") ?: JSONArray()
         val campaignStart = campaign.optionalString("startTime", "startDate", "startAt")
-        val catalog = parseCatalogDrops(drops, campaignStart)
+        val catalog = parseCatalogDrops(drops)
         val campaignImage = campaign.optionalString(
             "imageURL",
             "imageUrl",
@@ -383,7 +380,6 @@ internal object GqlDropsParser {
                                 isEventBased = isEventBased,
                                 dayIndex = dayIndexFor(
                                     drop.optionalString("startAt", "startTime", "startDate"),
-                                    campaign.optionalString("startAt", "startTime", "startDate"),
                                     dayStarts,
                                 ),
                             ),
@@ -647,7 +643,6 @@ internal object GqlDropsParser {
 
     private fun parseCatalogDrops(
         drops: JSONArray,
-        campaignStart: String? = null,
     ): List<TwitchDropCatalogItem> {
         val objects = drops.objects()
         val dayStarts = dropWindowStarts(objects)
@@ -662,7 +657,7 @@ internal object GqlDropsParser {
                 benefits = parseBenefits(drop),
                 startTime = startTime,
                 endTime = drop.optionalString("endAt", "endTime", "endDate"),
-                dayIndex = dayIndexFor(startTime, campaignStart, dayStarts),
+                dayIndex = dayIndexFor(startTime, dayStarts),
             )
         }
     }
@@ -675,20 +670,28 @@ internal object GqlDropsParser {
 
     private fun dayIndexFor(
         startAt: String?,
-        campaignStart: String?,
         dayStarts: List<Instant>,
     ): Int? {
+        // A day number needs real day windows. One window (or none) means "no days",
+        // so never invent a number from the campaign start.
+        if (dayStarts.size < 2) return null
         val start = startAt?.toInstantOrNull() ?: return null
-        // Several day windows present: their order in the campaign is the day number.
-        if (dayStarts.size >= 2) {
-            val index = dayStarts.indexOf(start)
-            if (index >= 0) return index + 1
+        return dayNumberFor(start, dayStarts)
+    }
+
+    /**
+     * Day number of [start] in the campaign. Windows that begin less than 12 hours apart
+     * belong to the same day, so staggered drops do not get a false extra day.
+     */
+    private fun dayNumberFor(start: Instant, dayStarts: List<Instant>): Int? {
+        val index = dayStarts.indexOf(start)
+        if (index < 0) return null
+        var day = 1
+        for (position in 1..index) {
+            val gap = java.time.Duration.between(dayStarts[position - 1], dayStarts[position]).seconds
+            if (gap >= 12 * 3_600L) day++
         }
-        // One window only: fall back to the campaign start plus full 24-hour days.
-        val campaign = campaignStart?.toInstantOrNull() ?: return null
-        val seconds = java.time.Duration.between(campaign, start).seconds
-        if (seconds < 0L) return null
-        return (seconds / 86_400L).toInt() + 1
+        return day
     }
 
     private fun findObject(root: JSONObject, key: String): JSONObject? {
