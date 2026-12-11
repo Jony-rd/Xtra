@@ -70,7 +70,7 @@ class DropsLiveUpdateManager(
             campaignId = campaignId,
             campaignName = drop.campaignName.orEmpty(),
             gameName = drop.gameName.orEmpty(),
-            rewardName = drop.rewardName ?: drop.name ?: drop.campaignName.orEmpty(),
+            rewardName = drop.displayRewardName.orEmpty(),
             currentMinutes = drop.displayedCurrentMinutesWatched,
             requiredMinutes = drop.requiredMinutesWatched,
             claimed = drop.isClaimed,

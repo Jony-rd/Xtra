@@ -3448,7 +3448,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
             drop.imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
                 DropImageDialog.newInstance(
                     url,
-                    drop.rewardName ?: drop.name,
+                    drop.displayRewardName,
                     drop.imageSource,
                 )
                     .show(childFragmentManager, DropImageDialog.TAG)
@@ -3564,7 +3564,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         val isClaimable = drop?.isClaimable == true
         val allClaimed = drop == null && state.allChannelDropsClaimed
         val wrongGame = drop == null && !allClaimed && !state.categoryMismatchGameName.isNullOrBlank()
-        val rewardName = drop?.rewardName ?: drop?.name
+        val rewardName = drop?.displayRewardName
 
         dropCollapsedPillView?.isGone = !dropCalloutMinimized
         dropExpandedCardView?.isGone = dropCalloutMinimized

@@ -21,6 +21,7 @@ import coil3.load
 import com.github.andreyasadchy.xtra.R
 import com.github.andreyasadchy.xtra.XtraApp
 import com.github.andreyasadchy.xtra.databinding.DialogStreamDropsBinding
+import com.github.andreyasadchy.xtra.databinding.ItemDropRewardBinding
 import com.github.andreyasadchy.xtra.databinding.ItemStreamDropBinding
 import com.github.andreyasadchy.xtra.model.ui.DropStreamFilter
 import com.github.andreyasadchy.xtra.model.ui.Stream
@@ -28,6 +29,7 @@ import com.github.andreyasadchy.xtra.model.ui.TwitchChannelDrop
 import com.github.andreyasadchy.xtra.model.ui.TwitchChannelDropCampaign
 import com.github.andreyasadchy.xtra.model.ui.TwitchDrop
 import com.github.andreyasadchy.xtra.model.ui.TwitchDropImageSource
+import com.github.andreyasadchy.xtra.model.ui.isUsefulRewardName
 import com.github.andreyasadchy.xtra.ui.search.SearchPagerFragment
 import androidx.navigation.fragment.findNavController
 import com.google.android.material.bottomsheet.BottomSheetBehavior
@@ -371,8 +373,12 @@ private class StreamDropsAdapter(
             val context = binding.root.context
             val drop = row.value
             val accountDrop = row.accountDrop
-            val rewardNames = drop.benefits.mapNotNull { it.name }.distinct()
-            binding.title.text = drop.name ?: rewardNames.firstOrNull() ?: context.getString(R.string.drops)
+            val rewardNames = drop.benefits.mapNotNull { it.displayName }.distinct()
+            val title = listOfNotNull(drop.name, rewardNames.firstOrNull())
+                .map { it.trim() }
+                .firstOrNull { it.isUsefulRewardName() }
+                ?: context.getString(R.string.drops)
+            binding.title.text = title
             binding.reward.text = rewardNames
                 .filterNot { it == binding.title.text }
                 .joinToString(", ")
@@ -403,7 +409,9 @@ private class StreamDropsAdapter(
             binding.status.isVisible = binding.status.text.isNotBlank()
 
             val image = drop.benefits.firstOrNull()?.imageUrl ?: row.campaign.imageUrl
-            val imageName = drop.name ?: rewardNames.firstOrNull() ?: context.getString(R.string.drops)
+            val imageName = drop.name?.takeIf { it.isUsefulRewardName() }
+                ?: rewardNames.firstOrNull()
+                ?: context.getString(R.string.drops)
             binding.image.contentDescription = context.getString(R.string.stream_drops_drop_image, imageName)
             binding.image.isClickable = !image.isNullOrBlank()
             binding.image.isFocusable = binding.image.isClickable
@@ -413,6 +421,37 @@ private class StreamDropsAdapter(
                 }
             }
             if (image.isNullOrBlank()) binding.image.setImageResource(R.drawable.ic_drops) else binding.image.load(image)
+
+            // Every reward of this drop gets its own image, so a badge and an item are both visible.
+            val rewardImages = drop.benefits.distinctBy { it.imageUrl }
+            val showStrip = rewardImages.size > 1 && rewardImages.any { !it.imageUrl.isNullOrBlank() }
+            binding.rewardStrip.removeAllViews()
+            binding.rewardScroll.isVisible = showStrip
+            if (showStrip) {
+                rewardImages.forEach { reward ->
+                    val rewardBinding = ItemDropRewardBinding.inflate(
+                        LayoutInflater.from(context),
+                        binding.rewardStrip,
+                        false,
+                    )
+                    val rewardName = reward.displayName ?: imageName
+                    rewardBinding.title.text = reward.displayName ?: context.getString(R.string.drops)
+                    rewardBinding.root.contentDescription = context.getString(
+                        R.string.drops_view_image,
+                        rewardName,
+                    )
+                    rewardBinding.root.isClickable = !reward.imageUrl.isNullOrBlank()
+                    rewardBinding.root.isFocusable = rewardBinding.root.isClickable
+                    rewardBinding.root.setOnClickListener {
+                        reward.imageUrl?.takeIf { it.isNotBlank() }?.let {
+                            onImageClick(it, reward.displayName, TwitchDropImageSource.ORIGINAL)
+                        }
+                    }
+                    rewardBinding.image.contentDescription = rewardName
+                    rewardBinding.image.loadDropImage(reward.imageUrl, TwitchDropImageSource.ORIGINAL)
+                    binding.rewardStrip.addView(rewardBinding.root)
+                }
+            }
         }
 
         private fun requirementText(context: Context, drop: TwitchChannelDrop): String = buildList {

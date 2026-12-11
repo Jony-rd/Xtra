@@ -3,6 +3,15 @@ package com.github.andreyasadchy.xtra.model.ui
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 
+/**
+ * Twitch sometimes sends the plain word "Twitch" as a reward name. It tells the user nothing,
+ * so the UI must fall back to the drop name or the campaign name instead.
+ */
+fun String?.isUsefulRewardName(): Boolean {
+    val text = this?.trim() ?: return false
+    return text.isNotEmpty() && !text.equals("Twitch", ignoreCase = true)
+}
+
 @Serializable
 enum class TwitchDropImageSource {
     ORIGINAL,
@@ -21,6 +30,10 @@ data class TwitchDropBenefit(
 
     val isGameItem: Boolean
         get() = !isBadge && !name.isNullOrBlank()
+
+    /** The name to show. Null when Twitch sent nothing useful (blank or just "Twitch"). */
+    val displayName: String?
+        get() = name?.trim()?.takeIf { it.isUsefulRewardName() }
 }
 
 @Serializable
@@ -64,6 +77,12 @@ data class TwitchDrop(
             ((displayedCurrentMinutesWatched * 100) / requiredMinutesWatched)
                 .coerceIn(0, 100)
         }
+
+    /** Best human name for the reward. Skips blank names and the placeholder word "Twitch". */
+    val displayRewardName: String?
+        get() = listOf(rewardName, name, campaignName)
+            .mapNotNull { it?.trim() }
+            .firstOrNull { it.isUsefulRewardName() }
 
     val isClaimable: Boolean
         get() = !sessionOnly &&

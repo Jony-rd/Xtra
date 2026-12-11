@@ -224,9 +224,9 @@ class DropsAdapter(
             onImageClick: (String, String?, TwitchDropImageSource) -> Unit,
             bindImages: Boolean,
         ) {
-            binding.title.text = drop.benefits.mapNotNull { it.name }
+            binding.title.text = drop.benefits.mapNotNull { it.displayName }
                 .distinct()
-                .ifEmpty { listOfNotNull(drop.rewardName ?: drop.name ?: drop.campaignName) }
+                .ifEmpty { listOfNotNull(drop.displayRewardName) }
                 .joinToString(", ")
             val tagText = listOfNotNull(
                 drop.dayLabel,
@@ -305,13 +305,13 @@ class DropsAdapter(
             }
             binding.image.contentDescription = binding.root.context.getString(
                 R.string.drops_view_image,
-                drop.rewardName ?: drop.name ?: binding.root.context.getString(R.string.drops),
+                drop.displayRewardName ?: binding.root.context.getString(R.string.drops),
             )
             binding.image.isClickable = !drop.imageUrl.isNullOrBlank()
             binding.image.isFocusable = binding.image.isClickable
             binding.image.setOnClickListener {
                 drop.imageUrl?.takeIf { it.isNotBlank() }?.let {
-                    onImageClick(it, drop.rewardName ?: drop.name, drop.imageSource)
+                    onImageClick(it, drop.displayRewardName, drop.imageSource)
                 }
             }
             if (bindImages) binding.image.loadDropImage(drop.imageUrl, drop.imageSource)
@@ -422,19 +422,19 @@ class DropsAdapter(
                     binding.rewardStrip,
                     false,
                 )
-                rewardBinding.title.text = reward.name
+                rewardBinding.title.text = reward.displayName ?: binding.root.context.getString(R.string.drops)
                 rewardBinding.root.contentDescription = binding.root.context.getString(
                     R.string.drops_view_image,
-                    reward.name ?: binding.root.context.getString(R.string.drops),
+                    reward.displayName ?: binding.root.context.getString(R.string.drops),
                 )
                 rewardBinding.root.isClickable = !reward.imageUrl.isNullOrBlank()
                 rewardBinding.root.isFocusable = rewardBinding.root.isClickable
                 rewardBinding.root.setOnClickListener {
                     reward.imageUrl?.takeIf { it.isNotBlank() }?.let {
-                        onImageClick(it, reward.name, TwitchDropImageSource.ORIGINAL)
+                        onImageClick(it, reward.displayName, TwitchDropImageSource.ORIGINAL)
                     }
                 }
-                rewardBinding.image.contentDescription = reward.name
+                rewardBinding.image.contentDescription = reward.displayName
                 rewardBinding.image.loadDropImage(reward.imageUrl, TwitchDropImageSource.ORIGINAL)
                 binding.rewardStrip.addView(rewardBinding.root)
             }

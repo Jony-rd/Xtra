@@ -5522,7 +5522,7 @@ class ChatViewModel(
                 dropClaimEvents.send(
                     DropClaimResult(
                         success = true,
-                        dropName = drop.rewardName ?: drop.name,
+                        dropName = drop.displayRewardName,
                     ),
                 )
             } else {
@@ -5536,7 +5536,7 @@ class ChatViewModel(
                 dropClaimEvents.send(
                     DropClaimResult(
                         success = false,
-                        dropName = drop.rewardName ?: drop.name,
+                        dropName = drop.displayRewardName,
                         message = "Twitch rejected the Drop claim",
                     ),
                 )
@@ -5560,7 +5560,7 @@ class ChatViewModel(
             dropClaimEvents.send(
                 DropClaimResult(
                     success = false,
-                    dropName = drop.rewardName ?: drop.name,
+                    dropName = drop.displayRewardName,
                     message = e.message,
                 ),
             )
