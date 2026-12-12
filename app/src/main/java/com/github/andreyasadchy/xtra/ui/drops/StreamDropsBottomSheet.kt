@@ -11,7 +11,6 @@ import android.text.format.DateUtils
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
@@ -21,11 +20,11 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import coil3.load
 import com.github.andreyasadchy.xtra.R
 import com.github.andreyasadchy.xtra.XtraApp
 import com.github.andreyasadchy.xtra.databinding.DialogStreamDropsBinding
 import com.github.andreyasadchy.xtra.databinding.ItemDropRewardBinding
+import com.github.andreyasadchy.xtra.databinding.ItemStreamDropCampaignBinding
 import com.github.andreyasadchy.xtra.databinding.ItemStreamDropBinding
 import com.github.andreyasadchy.xtra.model.ui.DropStreamFilter
 import com.github.andreyasadchy.xtra.model.ui.Stream
@@ -118,12 +117,15 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
         adapter = StreamDropsAdapter(::claimDrop, ::showDropImage)
         binding.dropsList.layoutManager = LinearLayoutManager(requireContext())
         binding.dropsList.adapter = adapter
-        binding.title.text = getString(
-            R.string.stream_drops_title,
-            stream.channelName ?: stream.channelLogin ?: getString(R.string.live),
-        )
-        binding.subtitle.text = stream.gameName.orEmpty()
-        binding.subtitle.isVisible = binding.subtitle.text.isNotBlank()
+        binding.title.text = getString(R.string.sd2_title)
+        val streamerName = stream.channelName ?: stream.channelLogin ?: getString(R.string.live)
+        val gameName = stream.gameName?.takeIf { it.isNotBlank() }
+        binding.subtitle.text = if (gameName != null) {
+            getString(R.string.sd2_subtitle, streamerName, gameName)
+        } else {
+            getString(R.string.sd2_subtitle_no_game, streamerName)
+        }
+        binding.subtitle.isVisible = true
         binding.filterButton.setOnClickListener { openDropsSearch() }
         binding.viewDropsButton.setOnClickListener { openDropsPage() }
         binding.retryButton.setOnClickListener {
@@ -217,10 +219,7 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
             return
         }
 
-        val campaigns = rawCampaigns.mapNotNull { campaign ->
-            val watchDrops = campaign.drops.filter { !it.isSubscriptionDrop }
-            if (watchDrops.isEmpty()) null else campaign.copy(drops = watchDrops)
-        }
+        val campaigns = rawCampaigns.filter { it.drops.isNotEmpty() }
         if (campaigns.isEmpty()) {
             binding.accountLinkCard.isVisible = false
             binding.dropSummaryCard.isVisible = false
@@ -510,6 +509,7 @@ private sealed interface StreamDropsRow {
         val value: TwitchChannelDropCampaign,
         val completedDays: Int,
         val totalDays: Int,
+        val dropCount: Int,
     ) : StreamDropsRow
 
     data class Drop(
@@ -527,6 +527,7 @@ private class StreamDropsAdapter(
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     private var rows: List<StreamDropsRow> = emptyList()
     private var claimingId: String? = null
+    private val expandedCampaigns = mutableSetOf<String>()
 
     fun submitList(
         campaigns: List<TwitchChannelDropCampaign>,
@@ -551,6 +552,7 @@ private class StreamDropsAdapter(
                         value = campaign,
                         completedDays = claimedDays.size,
                         totalDays = totalDays,
+                        dropCount = campaign.drops.size,
                     ),
                 ) + campaign.drops
                     .sortedWith(
@@ -590,35 +592,59 @@ private class StreamDropsAdapter(
         }
     }
 
+    private fun toggleCampaign(campaignId: String) {
+        if (!expandedCampaigns.add(campaignId)) expandedCampaigns.remove(campaignId)
+        val index = rows.indexOfFirst { it is StreamDropsRow.Campaign && it.value.id == campaignId }
+        if (index >= 0) notifyItemChanged(index)
+    }
+
     override fun getItemViewType(position: Int): Int =
         if (rows[position] is StreamDropsRow.Campaign) CAMPAIGN else DROP
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder =
         if (viewType == CAMPAIGN) {
-            CampaignViewHolder(TextView(parent.context).apply {
-                setPadding(4, 18, 4, 6)
-                setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleSmall)
-            })
+            CampaignViewHolder(
+                ItemStreamDropCampaignBinding.inflate(LayoutInflater.from(parent.context), parent, false),
+            )
         } else {
             DropViewHolder(ItemStreamDropBinding.inflate(LayoutInflater.from(parent.context), parent, false))
         }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         when (val row = rows[position]) {
-            is StreamDropsRow.Campaign -> (holder as CampaignViewHolder).bind(row)
+            is StreamDropsRow.Campaign -> (holder as CampaignViewHolder).bind(
+                row,
+                row.value.id in expandedCampaigns,
+            ) { id -> toggleCampaign(id) }
             is StreamDropsRow.Drop -> (holder as DropViewHolder).bind(row, claimingId, onClaim, onImageClick)
         }
     }
 
     override fun getItemCount(): Int = rows.size
 
-    private class CampaignViewHolder(private val view: TextView) : RecyclerView.ViewHolder(view) {
-        fun bind(row: StreamDropsRow.Campaign) {
+    private class CampaignViewHolder(
+        private val binding: ItemStreamDropCampaignBinding,
+    ) : RecyclerView.ViewHolder(binding.root) {
+        fun bind(
+            row: StreamDropsRow.Campaign,
+            expanded: Boolean,
+            onToggle: (String) -> Unit,
+        ) {
             val campaign = row.value
-            val context = view.context
-            val header = listOfNotNull(
-                campaign.name ?: campaign.localizedTitle,
-                campaign.gameName,
+            val context = binding.root.context
+            val title = campaign.name
+                ?: campaign.localizedTitle
+                ?: campaign.gameName
+                ?: context.getString(R.string.drops)
+            binding.campaignTitle.text = title
+            val countText = if (row.dropCount == 1) {
+                context.getString(R.string.sd2_drop_one)
+            } else {
+                context.getString(R.string.sd2_drops_many, row.dropCount)
+            }
+            binding.campaignMeta.text = listOfNotNull(
+                campaign.gameName?.takeIf { it.isNotBlank() && !it.equals(title, ignoreCase = true) },
+                countText,
                 if (row.totalDays > 1) {
                     context.getString(
                         R.string.stream_drops_days_complete,
@@ -631,11 +657,19 @@ private class StreamDropsAdapter(
                 } else null,
                 campaign.endTime?.formatCampaignEnd(context),
             ).joinToString(" · ")
-            val instructions = campaign.earnInstructions
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { context.getString(R.string.drops_instructions_label, it) }
-            view.text = listOfNotNull(header, instructions).joinToString("\n\n")
+
+            val instructions = campaign.earnInstructions?.trim()?.takeIf { it.isNotEmpty() }
+            binding.campaignInstructions.isVisible = instructions != null
+            binding.campaignToggle.isVisible = instructions != null && instructions.length > 140
+            if (instructions != null) {
+                binding.campaignInstructions.text =
+                    context.getString(R.string.drops_instructions_label, instructions)
+                binding.campaignInstructions.maxLines = if (expanded) Int.MAX_VALUE else 3
+                binding.campaignToggle.setText(
+                    if (expanded) R.string.sd2_show_less else R.string.sd2_show_more,
+                )
+                binding.campaignToggle.setOnClickListener { onToggle(campaign.id) }
+            }
         }
     }
 
@@ -655,10 +689,12 @@ private class StreamDropsAdapter(
                 .firstOrNull { it.isUsefulRewardName() }
                 ?: context.getString(R.string.drops)
             binding.title.text = title
-            binding.reward.text = rewardNames
-                .filterNot { it == binding.title.text }
-                .joinToString(", ")
+            binding.reward.text = rewardNames.filterNot { it == title }.joinToString(", ")
             binding.reward.isVisible = binding.reward.text.isNotBlank()
+
+            val typeLabel = drop.resolvedTypeLabel(row.campaign)
+            binding.typeBadge.text = typeLabel?.uppercase().orEmpty()
+            binding.typeBadge.isVisible = !typeLabel.isNullOrBlank()
 
             val isClaimed = accountDrop?.isClaimed == true
             val isClaimable = accountDrop?.isClaimable == true
@@ -678,8 +714,10 @@ private class StreamDropsAdapter(
                 startMs != null || endMs != null -> context.getString(R.string.drops_window_active_now)
                 else -> null
             }
-            binding.windowBadge.text = windowText.orEmpty()
-            binding.windowBadge.isVisible = !windowText.isNullOrBlank()
+            // Claimed, ready and unlocking states already show in the status text on the right.
+            val showWindow = !windowText.isNullOrBlank() && !isClaimed && !isClaimable && !isFuture
+            binding.windowBadge.text = if (showWindow) windowText else ""
+            binding.windowBadge.isVisible = showWindow
 
             val preconditionsMet = accountDrop?.hasPreconditionsMet ?: drop.hasPreconditionsMet
             val preconditionNames = accountDrop?.preconditionDropNames?.takeIf { it.isNotEmpty() }
@@ -694,67 +732,102 @@ private class StreamDropsAdapter(
             binding.preconditionText.text = preconditionText.orEmpty()
             binding.preconditionText.isVisible = !preconditionText.isNullOrBlank()
 
-            val showDayStrip = row.days.size > 1
-            binding.requirement.text = requirementText(context, row, showDay = !showDayStrip)
-            val dailyRule = (drop.requiredDays ?: row.campaign.requiredDays ?: accountDrop?.requiredDays)
-                ?.takeIf { it > 1 && !showDayStrip }
-                ?.let { daysCount ->
-                    context.getString(
-                        R.string.drops_badge_daily_rule,
-                        drop.requiredMinutesWatched.coerceAtLeast(accountDrop?.requiredMinutesWatched ?: 0),
-                        daysCount,
-                    )
-                }
-            binding.dayStrip.isVisible = showDayStrip || dailyRule != null
-            if (showDayStrip) {
-                binding.dayStrip.text = row.days.joinToString("   ") { day ->
-                    val mark = when {
-                        day in row.claimedDays -> "✓"
-                        day == drop.dayIndex -> "●"
-                        else -> "○"
-                    }
-                    "Day $day $mark"
-                }
-                binding.dayStrip.contentDescription = binding.dayStrip.text
-            } else if (dailyRule != null) {
-                binding.dayStrip.text = dailyRule
-                binding.dayStrip.contentDescription = dailyRule
+            val requirementParts = buildList {
+                if (drop.isEventBased) add(context.getString(R.string.stream_drops_event_requirement))
+                formatDropRemaining(context, drop.endTime ?: row.campaign.endTime)?.let { add(it) }
             }
+            binding.requirement.text = requirementParts.joinToString(" · ")
+            binding.requirement.isVisible = requirementParts.isNotEmpty()
 
-            val requiredMinutes = drop.requiredMinutesWatched.takeIf { it > 0 }
-                ?: accountDrop?.requiredMinutesWatched
-                ?: 0
-            val hasWatchRequirement = requiredMinutes > 0
-            val watched = accountDrop?.displayedCurrentMinutesWatched ?: 0
-
-            // Always show the bar, even at zero. A hidden bar looks like missing info.
-            binding.progress.isVisible = hasWatchRequirement
-            binding.progressText.isVisible = hasWatchRequirement
-            binding.progress.progress = when {
-                isClaimed -> 100
-                requiredMinutes <= 0 -> 0
-                else -> (watched * 100 / requiredMinutes).coerceIn(0, 100)
-            }
-            binding.progressText.text = getStringProgress(
-                context,
-                watched = if (isClaimed) requiredMinutes else watched,
-                required = requiredMinutes,
-            )
-            binding.status.text = when {
-                isClaimed && drop.dayIndex != null -> context.getString(R.string.stream_drops_day_complete)
-                isClaimed -> context.getString(R.string.drops_claimed)
-                isClaimable -> context.getString(R.string.stream_drops_ready)
-                isFuture -> windowText.orEmpty()
-                hasWatchRequirement && watched >= requiredMinutes ->
-                    context.getString(R.string.stream_drops_watching)
-                hasWatchRequirement && watched > 0 -> context.getString(
-                    R.string.stream_drops_minutes_left,
-                    (requiredMinutes - watched).coerceAtLeast(1),
+            if (drop.isSubscriptionDrop) {
+                // Sub drops have no watch time. Twitch does not give us a live sub counter here.
+                binding.dayBar.isVisible = false
+                binding.progressText.isVisible = false
+                binding.dayLabel.text = if (drop.requiredSubs == 1) {
+                    context.getString(R.string.sd2_sub_one)
+                } else {
+                    context.getString(R.string.sd2_sub_many, drop.requiredSubs)
+                }
+                binding.status.text = context.getString(
+                    if (isClaimed) R.string.drops_completed_badge else R.string.sd2_sub_to_earn,
                 )
-                hasWatchRequirement -> context.getString(R.string.stream_drops_not_started)
-                else -> ""
+                binding.dayRow.isVisible = true
+            } else {
+                val requiredMinutes = drop.requiredMinutesWatched.takeIf { it > 0 }
+                    ?: accountDrop?.requiredMinutesWatched
+                    ?: 0
+                val hasWatchRequirement = requiredMinutes > 0
+                val watched = accountDrop?.displayedCurrentMinutesWatched ?: 0
+                val watchedComplete = hasWatchRequirement && watched >= requiredMinutes
+
+                // Days: either one drop per day, or one drop that needs several days.
+                val multiDrop = row.days.size > 1
+                val dailyRule = (drop.requiredDays ?: row.campaign.requiredDays ?: accountDrop?.requiredDays)
+                    ?.takeIf { it > 1 }
+                val totalDays = when {
+                    multiDrop -> maxOf(row.days.size, row.campaign.requiredDays ?: 0)
+                    dailyRule != null -> dailyRule
+                    else -> 1
+                }
+                val completedDays = when {
+                    multiDrop -> row.claimedDays.size
+                    dailyRule != null -> if (isClaimed) dailyRule else (accountDrop?.earnedDays ?: 0)
+                    else -> if (isClaimed) 1 else 0
+                }.coerceIn(0, totalDays)
+                val todayFraction = if (isClaimed || !hasWatchRequirement) {
+                    0f
+                } else {
+                    (watched.toFloat() / requiredMinutes).coerceIn(0f, 1f)
+                }
+                val fill = if (isClaimed && !multiDrop) {
+                    1f
+                } else {
+                    ((completedDays + todayFraction) / totalDays).coerceIn(0f, 1f)
+                }
+
+                binding.dayBar.isVisible = hasWatchRequirement || totalDays > 1
+                binding.dayBar.setProgress(totalDays, fill)
+                binding.dayBar.contentDescription = context.getString(
+                    R.string.sd2_bar_description,
+                    completedDays,
+                    totalDays,
+                )
+
+                val currentDay = when {
+                    multiDrop -> drop.dayIndex ?: (completedDays + 1)
+                    else -> completedDays + 1
+                }.coerceIn(1, totalDays)
+                binding.dayLabel.text = when {
+                    totalDays > 1 && completedDays >= totalDays ->
+                        context.getString(R.string.sd2_days_done, totalDays)
+                    totalDays > 1 -> context.getString(R.string.sd2_day_of, currentDay, totalDays)
+                    hasWatchRequirement -> context.getString(R.string.stream_drops_watch_requirement, requiredMinutes)
+                    else -> ""
+                }
+
+                binding.progressText.isVisible = hasWatchRequirement
+                binding.progressText.text = context.getString(
+                    if (totalDays > 1) R.string.sd2_minutes_today else R.string.stream_drops_progress_minutes,
+                    if (isClaimed) requiredMinutes else watched,
+                    requiredMinutes,
+                )
+
+                binding.status.text = when {
+                    isClaimed && drop.dayIndex != null -> context.getString(R.string.stream_drops_day_complete)
+                    isClaimed -> context.getString(R.string.drops_claimed)
+                    isClaimable -> context.getString(R.string.stream_drops_ready)
+                    isFuture -> windowText.orEmpty()
+                    watchedComplete && totalDays > 1 -> context.getString(R.string.stream_drops_day_complete)
+                    watchedComplete -> context.getString(R.string.stream_drops_watching)
+                    hasWatchRequirement && watched > 0 -> context.getString(
+                        R.string.stream_drops_minutes_left,
+                        (requiredMinutes - watched).coerceAtLeast(1),
+                    )
+                    hasWatchRequirement -> context.getString(R.string.stream_drops_not_started)
+                    else -> ""
+                }
+                binding.dayRow.isVisible = binding.dayLabel.text.isNotBlank() || binding.status.text.isNotBlank()
             }
-            binding.status.isVisible = binding.status.text.isNotBlank()
 
             binding.claimButton.isVisible = isClaimable
             binding.claimButton.isEnabled = claimingId == null
@@ -779,7 +852,7 @@ private class StreamDropsAdapter(
                     onImageClick(it, imageName, TwitchDropImageSource.ORIGINAL)
                 }
             }
-            if (image.isNullOrBlank()) binding.image.setImageResource(R.drawable.ic_drops) else binding.image.load(image)
+            binding.image.loadDropImage(image, TwitchDropImageSource.ORIGINAL)
 
             // Every reward of this drop gets its own image, so a badge and an item are both visible.
             val rewardImages = drop.benefits.distinctBy { it.imageUrl }
@@ -811,24 +884,6 @@ private class StreamDropsAdapter(
                     binding.rewardStrip.addView(rewardBinding.root)
                 }
             }
-        }
-
-        private fun getStringProgress(context: Context, watched: Int, required: Int): String =
-            context.getString(R.string.stream_drops_progress_minutes, watched, required)
-
-        private fun requirementText(
-            context: Context,
-            row: StreamDropsRow.Drop,
-            showDay: Boolean,
-        ): String {
-            val drop = row.value
-            val typeLabel = drop.resolvedTypeLabel(row.campaign)
-            return buildList {
-                typeLabel?.let { add(it) }
-                if (showDay) drop.dayLabel?.let { add(it) }
-                if (isEmpty() && drop.isEventBased) add(context.getString(R.string.stream_drops_event_requirement))
-                formatDropRemaining(context, drop.endTime)?.let { add(it) }
-            }.joinToString(" · ")
         }
     }
 
