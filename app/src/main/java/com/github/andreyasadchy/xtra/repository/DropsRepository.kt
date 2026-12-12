@@ -402,19 +402,10 @@ class DropsRepository(
         channelGameId: String? = null,
         force: Boolean = false,
     ): List<TwitchChannelDropCampaign>? {
-        val available = refreshChannelDropCatalog(channelId, force = force)
-            ?.mapNotNull { campaign ->
-                val watchDrops = campaign.drops.filter { !it.isSubscriptionDrop }
-                if (campaign.drops.isNotEmpty() && watchDrops.isEmpty()) null else campaign.copy(drops = watchDrops)
-            }
-            ?: return null
+        val available = refreshChannelDropCatalog(channelId, force = force) ?: return null
         val normalizedGameId = channelGameId?.takeIf { it.isNotBlank() } ?: return available
         val matchingRewards = refreshRewardDropCampaigns(force = force)
             .filter { campaign -> channelCampaignMatchesGame(campaign, normalizedGameId) }
-            .mapNotNull { campaign ->
-                val watchDrops = campaign.drops.filter { !it.isSubscriptionDrop }
-                if (campaign.drops.isNotEmpty() && watchDrops.isEmpty()) null else campaign.copy(drops = watchDrops)
-            }
         if (matchingRewards.isEmpty()) return available
         return (available + matchingRewards).distinctBy(TwitchChannelDropCampaign::id)
     }
