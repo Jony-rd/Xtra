@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sd2_title" translatable="false">Drops &amp; More</string>
+    <string name="sd2_subtitle" translatable="false">Get rewards while %1$s is live in %2$s</string>
+    <string name="sd2_subtitle_no_game" translatable="false">Get rewards while %1$s is live</string>
+    <string name="sd2_drop_one" translatable="false">1 drop</string>
+    <string name="sd2_drops_many" translatable="false">%1$d drops</string>
+    <string name="sd2_sub_one" translatable="false">Needs 1 sub</string>
+    <string name="sd2_sub_many" translatable="false">Needs %1$d subs</string>
+    <string name="sd2_sub_to_earn" translatable="false">Subscribe to earn</string>
+    <string name="sd2_day_of" translatable="false">Day %1$d of %2$d</string>
+    <string name="sd2_days_done" translatable="false">All %1$d days done</string>
+    <string name="sd2_minutes_today" translatable="false">%1$d / %2$d min today</string>
+    <string name="sd2_show_more" translatable="false">Show more</string>
+    <string name="sd2_show_less" translatable="false">Show less</string>
+    <string name="sd2_bar_description" translatable="false">%1$d of %2$d days complete</string>
+</resources>
