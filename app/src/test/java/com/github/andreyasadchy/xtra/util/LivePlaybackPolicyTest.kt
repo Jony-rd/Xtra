@@ -43,4 +43,18 @@ class LivePlaybackPolicyTest {
         assertFalse(tracker.isSuppressed())
         assertTrue(tracker.requestSeek(liveOffsetMs = 9_500L, targetOffsetMs = 2_000L, realtimeMs = 50_000L))
     }
+
+    @Test
+    fun catchUpTrackerSuppressionExpiresAfterResetTimeout() {
+        val tracker = LivePriorityCatchUpTracker(cooldownMs = 15_000L, recoveryMarginMs = 2_000L, suppressionResetMs = 60_000L)
+        assertTrue(tracker.requestSeek(liveOffsetMs = 10_000L, targetOffsetMs = 2_000L, realtimeMs = 1_000L))
+        assertFalse(tracker.requestSeek(liveOffsetMs = 8_500L, targetOffsetMs = 2_000L, realtimeMs = 20_000L))
+        assertTrue(tracker.isSuppressed())
+        // At 40_000ms (20s later), still suppressed
+        assertFalse(tracker.requestSeek(liveOffsetMs = 12_000L, targetOffsetMs = 2_000L, realtimeMs = 40_000L))
+        assertTrue(tracker.isSuppressed())
+        // At 85_000ms (65s later), suppression timeout has expired
+        assertTrue(tracker.requestSeek(liveOffsetMs = 12_000L, targetOffsetMs = 2_000L, realtimeMs = 85_000L))
+        assertFalse(tracker.isSuppressed())
+    }
 }

@@ -368,12 +368,29 @@ data class DropsUiState(
 
     val mostRelevantDrop: TwitchDrop?
         get() = claimableDrops.firstOrNull()
-            ?: drops
-                .asSequence()
-                .filter {
-                    !it.isClaimed && it.requiredMinutesWatched > 0
+            ?: run {
+                val now = runCatching { java.time.Instant.now() }.getOrNull()
+                val candidates = drops
+                    .asSequence()
+                    .filter { !it.isClaimed && it.requiredMinutesWatched > 0 && !it.isSubscriptionDrop }
+                    .toList()
+                val activeNow = if (now == null) {
+                    candidates
+                } else {
+                    candidates.filter { drop ->
+                        val start = drop.dropStartTime?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
+                        val end = drop.dropEndTime?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
+                        (start == null || !start.isAfter(now)) && (end == null || end.isAfter(now))
+                    }.ifEmpty { candidates }
                 }
-                .maxByOrNull { it.progressPercent }
+                activeNow.sortedWith(
+                    compareByDescending<TwitchDrop> { it.progressPercent }
+                        .thenBy { if (it.isRewardCampaign) 1 else 0 }
+                        .thenBy { if (it.hasPreconditionsMet) 0 else 1 }
+                        .thenBy { it.dayIndex ?: Int.MAX_VALUE }
+                        .thenBy { it.requiredMinutesWatched },
+                ).firstOrNull()
+            }
 
     val isVisibleInChat: Boolean
         get() = mostRelevantDrop != null ||
@@ -4830,7 +4847,7 @@ class ChatViewModel(
                 campaign.rewardCampaignIds.asSequence() +
                     campaign.rewards.asSequence().map { it.id }
             }
-            .toSet()
+            .toSet() + dropsRepository.inventory.value.completedRewardCampaignIds
 
     private fun clearSessionOnlyDrops() {
         dropsSessionGeneration.incrementAndGet()
@@ -4865,6 +4882,15 @@ class ChatViewModel(
         expectedChannelLogin: String,
     ): MultiviewDropPeerSummary? {
         if (mvStreams.isEmpty()) return null
+        val isChannelInMultiview = mvStreams.any { stream ->
+            WatchCreditTracker.matchesChannel(
+                stream.channelId,
+                stream.channelLogin,
+                expectedChannelId,
+                expectedChannelLogin,
+            )
+        }
+        if (!isChannelInMultiview) return null
         val mvStatuses = statuses.filterKeys { it.startsWith("mv:") }.values
         val activeCount = mvStatuses.count {
             it.mode == WatchCreditStatusMode.COUNTING || it.mode == WatchCreditStatusMode.STARTING
@@ -4963,9 +4989,9 @@ class ChatViewModel(
                 tracker.channelStatuses,
                 tracker.activeMultiviewStreams,
                 tracker.focusedDropsChannelKey.combine(tracker.multiviewWatchCreditMode) { k, m -> k to m },
-                tracker.twitchDropSession.combine(tracker.dropAdvanceProgress) { s, adv -> s to adv },
+                tracker.dropSessions.combine(tracker.dropAdvanceProgress) { sessions, adv -> sessions to adv },
                 tracker.lastHermesDropEventAtElapsedMs.combine(_hermesDropsConnected) { hAt, hConn -> hAt to hConn },
-            ) { statuses, mvStreams, (focusedKey, mvMode), (session, _), (hermesAt, hermesConnected) ->
+            ) { statuses, mvStreams, (focusedKey, mvMode), (_, _), (hermesAt, hermesConnected) ->
                 if (activeChannelId != expectedChannelId ||
                     activeChannelLogin != expectedChannelLogin ||
                     predictionSessionToken != expectedSessionToken
@@ -5019,7 +5045,7 @@ class ChatViewModel(
                 updateDropsUiStateWithTracking { state ->
                     state.copy(
                         watchStatus = channelStatus,
-                        twitchSession = session,
+                        twitchSession = tracker.dropSessionForChannel(expectedChannelId, expectedChannelLogin),
                         lastHermesProgressAtElapsedMs = hermesAt,
                         lastWatchCreditSentAtElapsedMs = channelStatus?.lastSuccessAtElapsedMs
                             ?: state.lastWatchCreditSentAtElapsedMs,

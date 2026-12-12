@@ -69,6 +69,7 @@ import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.github.andreyasadchy.xtra.XtraApp
 import com.github.andreyasadchy.xtra.XtraModule
+import com.github.andreyasadchy.xtra.util.watch.WatchCreditTracker
 import com.github.andreyasadchy.xtra.diagnostics.DiagnosticsCategory
 import com.github.andreyasadchy.xtra.diagnostics.DiagnosticsField
 import com.github.andreyasadchy.xtra.diagnostics.DiagnosticsFieldKey
@@ -3291,9 +3292,14 @@ class PlaybackService : MediaSessionService() {
                 )
             }
         }
+        val now = SystemClock.elapsedRealtime()
+        if (livePriorityCatchUpSuppressed && lastLivePriorityCatchUpRealtimeMs != Long.MIN_VALUE &&
+            now - lastLivePriorityCatchUpRealtimeMs >= 60_000L
+        ) {
+            livePriorityCatchUpSuppressed = false
+        }
         if (liveOffsetMs <= catchUpThresholdMs || livePriorityCatchUpSuppressed) return false
 
-        val now = SystemClock.elapsedRealtime()
         if (lastLivePriorityCatchUpRealtimeMs != Long.MIN_VALUE) {
             if (now - lastLivePriorityCatchUpRealtimeMs < LIVE_PRIORITY_CATCH_UP_COOLDOWN_MS) return false
             val previousOffsetMs = lastLivePriorityCatchUpOffsetMs
@@ -7294,10 +7300,26 @@ class PlaybackService : MediaSessionService() {
             primaryPlaybackWatchOwnerId = it
         }
         val player = castPlayer ?: playbackPlayer
+        val liveEligible = isLivePlaybackEligible(metadata)
+        if (liveEligible && castPlayer == null) {
+            val tracker = xtraModule.watchCreditTracker
+            val mvStreams = tracker.activeMultiviewStreams.value
+            if (mvStreams.isNotEmpty() && mvStreams.none {
+                    WatchCreditTracker.matchesChannel(
+                        it.channelId,
+                        it.channelLogin,
+                        metadata.normalizedChannelId,
+                        metadata.channelLogin,
+                    )
+                }
+            ) {
+                tracker.clearMultiviewState()
+            }
+        }
         primaryPlaybackWatchGeneration = store.begin(
             ownerId = ownerId,
             metadata = metadata,
-            liveEligible = isLivePlaybackEligible(metadata),
+            liveEligible = liveEligible,
             playWhenReady = player?.playWhenReady == true,
             isAudioOnly = isLogicalAudioOnly(),
             isBackground = backgroundPlayback,

@@ -15,7 +15,13 @@ data class TwitchGlobalBadge(
     val endAt: String?,
     val isCollection: Boolean,
     val repeatTimes: Int?,
+    val campaignId: String? = null,
+    val isOwnedOnTwitch: Boolean = false,
+    val isManuallyChecked: Boolean = false,
 ) {
+    val isGot: Boolean
+        get() = isOwnedOnTwitch || isManuallyChecked
+
     val searchableText: String
         get() = listOfNotNull(title, gameName, campaignName, channelLogin).joinToString(" ")
 }

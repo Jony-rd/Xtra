@@ -3,6 +3,8 @@ package com.github.andreyasadchy.xtra.ui.multiview
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.content.ClipData
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -69,9 +71,16 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     private val controlsHandler = Handler(Looper.getMainLooper())
     private val hideControls = Runnable {
         if (controlsLockCount > 0) return@Runnable
-        if (_binding?.controlsOverlay?.parent === _binding?.chatHeader) return@Runnable
-        setControlsOverlayVisible(false)
+        if (_binding?.controlsOverlay?.parent !== _binding?.chatHeader) {
+            setControlsOverlayVisible(false)
+        }
         slotViews.values.forEach { it.setControlsVisible(false) }
+    }
+    private val healthTickerRunnable = object : Runnable {
+        override fun run() {
+            updateChatHealthPill()
+            controlsHandler.postDelayed(this, 1000L)
+        }
     }
     private var latestState = MultiviewSessionState()
     private var latestPlayback: Map<String, MultiviewPlaybackSnapshot> = emptyMap()
@@ -166,7 +175,12 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         binding.layoutButton.setOnClickListener { toggleLayoutMode() }
         binding.fillButton.setOnClickListener { viewModel.setFillVideo(!latestState.fillVideo) }
         binding.pipButton.setOnClickListener { (activity as? MainActivity)?.launchFloatingWindowOrPip() }
-        binding.seekToLiveButton.setOnClickListener { seekAllToLive() }
+        binding.seekToLiveButton.setOnClickListener { seekAllToLive(forceReload = false) }
+        binding.seekToLiveButton.setOnLongClickListener {
+            seekAllToLive(forceReload = true)
+            Toast.makeText(requireContext(), R.string.multiview_refreshing_live, Toast.LENGTH_SHORT).show()
+            true
+        }
         binding.streamDeckButton.setOnClickListener { showStreamDeckPanel() }
         binding.chatHeader.apply {
             minimumHeight = dp(CHAT_HEADER_DP)
@@ -252,6 +266,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
 
     override fun onStart() {
         super.onStart()
+        controlsHandler.post(healthTickerRunnable)
         if ((activity as? MainActivity)?.playerFragment != null) return
         (requireContext().applicationContext as XtraApp).xtraModule.streamPreviewCoordinator.apply {
             setMultiviewPlaybackActive(true)
@@ -263,6 +278,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     }
 
     override fun onStop() {
+        controlsHandler.removeCallbacks(healthTickerRunnable)
         MultiviewStreamDeckDialog.dismiss()
         (requireContext().applicationContext as XtraApp).xtraModule.streamPreviewCoordinator.apply {
             setMultiviewPickerActive(false)
@@ -352,6 +368,10 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         previousRequestedOrientation?.let { requireActivity().requestedOrientation = it }
         previousRequestedOrientation = null
         controlsHandler.removeCallbacks(hideControls)
+        controlsHandler.removeCallbacks(healthTickerRunnable)
+        if (activity?.isChangingConfigurations == false && activity?.isInPictureInPictureMode == false) {
+            viewModel.playbackCoordinator.markReopenRefreshRequired()
+        }
         controlsLockCount = 0
         slotViews.forEach { (identity, slotView) ->
             viewModel.playbackCoordinator.detach(identity, slotView.playerView)
@@ -695,10 +715,10 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         }
     }
 
-    private fun seekAllToLive() {
-        viewModel.playbackCoordinator.seekAllToLive()
+    private fun seekAllToLive(forceReload: Boolean = false) {
+        viewModel.playbackCoordinator.seekAllToLive(forceReload)
         binding.seekToLiveButton.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-        binding.seekToLiveButton.setColorFilter(android.graphics.Color.parseColor("#00F5D4"))
+        binding.seekToLiveButton.setColorFilter(Color.parseColor("#00F5D4"))
         binding.seekToLiveButton.animate().scaleX(1.25f).scaleY(1.25f).setDuration(150L).withEndAction {
             binding.seekToLiveButton.animate().scaleX(1.0f).scaleY(1.0f).setDuration(150L).withEndAction {
                 binding.seekToLiveButton.clearColorFilter()
@@ -734,6 +754,79 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         binding.chatButton.contentDescription = getString(
             if (state.chatVisible) R.string.multiview_hide_chat else R.string.multiview_chat,
         )
+        updateChatHealthPill()
+    }
+
+    private fun updateChatHealthPill() {
+        val binding = _binding ?: return
+        val currentChatIdentity = latestState.chatIdentity ?: latestState.activeIdentity
+        if (!binding.chatContainer.isVisible || currentChatIdentity == null) {
+            binding.chatHealthPill.isVisible = false
+            return
+        }
+        val health = viewModel.playbackCoordinator.liveHealthSnapshot()[currentChatIdentity]
+        val label: String
+        val textHex: String
+        val strokeHex: String
+        val fillHex: String
+        when {
+            health == null -> {
+                label = "--/--"
+                textHex = "#CBD5E1"
+                strokeHex = "#7764748B"
+                fillHex = "#800E1322"
+            }
+            health.isBuffering || health.liveOffsetSeconds >= 20 || (health.bufferSeconds == 0 && !health.isLiveReady) -> {
+                label = if (health.isBuffering && health.liveOffsetSeconds <= 0) {
+                    "BUF"
+                } else {
+                    "${health.bufferSeconds}/${health.liveOffsetSeconds}s"
+                }
+                textHex = "#FF7096"
+                strokeHex = "#CCFF2E63"
+                fillHex = "#8C260612"
+            }
+            health.liveOffsetSeconds >= 10 || health.bufferSeconds <= 1 -> {
+                val arrow = if (health.isDecreasing && health.bufferSeconds <= 1) "↓" else ""
+                label = "${health.bufferSeconds}$arrow/${health.liveOffsetSeconds}s"
+                textHex = "#FCD34D"
+                strokeHex = "#CCF59E0B"
+                fillHex = "#8C241604"
+            }
+            else -> {
+                label = "${health.bufferSeconds}/${health.liveOffsetSeconds}s"
+                textHex = "#5EEAD4"
+                strokeHex = "#B300E5FF"
+                fillHex = "#8C041A22"
+            }
+        }
+        binding.chatHealthPill.apply {
+            isVisible = true
+            text = label
+            setTextColor(Color.parseColor(textHex))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(fillHex))
+                cornerRadius = dp(4.5f).toFloat()
+                setStroke(dp(1), Color.parseColor(strokeHex))
+            }
+            setOnClickListener {
+                viewModel.playbackCoordinator.seekToLive(currentChatIdentity)
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                text = "LIVE"
+                setTextColor(Color.parseColor("#5EEAD4"))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#7A04181E"))
+                    cornerRadius = dp(4.5f).toFloat()
+                    setStroke(dp(1), Color.parseColor("#9900E5FF"))
+                }
+            }
+            setOnLongClickListener {
+                viewModel.playbackCoordinator.seekToLive(currentChatIdentity, forceReload = true)
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                Toast.makeText(requireContext(), R.string.multiview_refreshing_live, Toast.LENGTH_SHORT).show()
+                true
+            }
+        }
     }
 
     private fun updateChat(state: MultiviewSessionState) {
@@ -950,6 +1043,10 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
                 viewModel.toggleAudio(identity)
                 true
             }
+            menu.add(R.string.multiview_refresh_live).setOnMenuItemClickListener {
+                viewModel.playbackCoordinator.seekToLive(identity, forceReload = true)
+                true
+            }
             menu.add(R.string.multiview_open_player).setOnMenuItemClickListener {
                 openNormalPlayer(identity)
                 true
@@ -1084,7 +1181,6 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             binding.backButton.layoutParams = backLp
         }
         setToolbarButtonSize(CHAT_HEADER_DP)
-        controlsHandler.removeCallbacks(hideControls)
         setControlsOverlayVisible(true)
     }
 

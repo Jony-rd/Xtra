@@ -812,7 +812,7 @@ class GraphQLRepository(
             headers,
             TwitchGqlOperations.DROPS_INVENTORY_NAME,
             TwitchGqlOperations.DROPS_INVENTORY_HASH,
-            buildJsonObject { put("fetchRewardCampaigns", false) },
+            buildJsonObject { put("fetchRewardCampaigns", true) },
         )
     }
 
@@ -825,7 +825,7 @@ class GraphQLRepository(
             headers,
             TwitchGqlOperations.DROPS_DASHBOARD_NAME,
             TwitchGqlOperations.DROPS_DASHBOARD_HASH,
-            buildJsonObject { put("fetchRewardCampaigns", false) },
+            buildJsonObject { put("fetchRewardCampaigns", true) },
         )
     }
 
@@ -835,13 +835,58 @@ class GraphQLRepository(
         channelId: String,
     ): String = withContext(Dispatchers.IO) {
         require(channelId.isNotBlank()) { "channelId is required" }
-        sendDropsPersistedQuery(
-            networkLibrary,
-            headers,
-            TwitchGqlOperations.AVAILABLE_DROPS_NAME,
-            TwitchGqlOperations.AVAILABLE_DROPS_HASH,
-            buildJsonObject { put("channelID", channelId) },
-        )
+        val enriched = runCatching {
+            executeRawOperation(
+                networkLibrary = networkLibrary,
+                headers = headers,
+                operationName = TwitchGqlOperations.AVAILABLE_DROPS_NAME,
+                query = CHANNEL_AVAILABLE_DROPS_ENRICHED_QUERY,
+                variables = buildJsonObject { put("channelID", channelId) },
+            ).toString()
+        }.getOrNull()
+        val hasUsableChannel = enriched != null && runCatching {
+            val root = org.json.JSONObject(enriched)
+            val hasErrors = root.optJSONArray("errors")?.let { it.length() > 0 } == true
+            val channel = root.optJSONObject("data")?.optJSONObject("channel")
+            !hasErrors && channel?.has("viewerDropCampaigns") == true
+        }.getOrDefault(false)
+        if (hasUsableChannel) {
+            enriched!!
+        } else {
+            sendDropsPersistedQuery(
+                networkLibrary,
+                headers,
+                TwitchGqlOperations.AVAILABLE_DROPS_NAME,
+                TwitchGqlOperations.AVAILABLE_DROPS_HASH,
+                buildJsonObject { put("channelID", channelId) },
+            )
+        }
+    }
+
+    suspend fun loadViewerOwnedGlobalBadgeIds(
+        networkLibrary: String?,
+        headers: Map<String, String>,
+    ): Set<String> = withContext(Dispatchers.IO) {
+        if (headers[C.HEADER_TOKEN].isNullOrBlank()) return@withContext emptySet()
+        val body = executeRawOperation(
+            networkLibrary = networkLibrary,
+            headers = headers,
+            operationName = "ViewerAvailableBadges",
+            query = VIEWER_OWNED_GLOBAL_BADGES_QUERY,
+        ).toString()
+        val array = org.json.JSONObject(body)
+            .optJSONObject("data")
+            ?.optJSONObject("currentUser")
+            ?.optJSONArray("availableBadges")
+            ?: return@withContext emptySet()
+        buildSet {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val setId = obj.optString("setID").takeIf { it.isNotBlank() } ?: continue
+                val version = obj.optString("version").takeIf { it.isNotBlank() } ?: continue
+                add("$setId/$version")
+            }
+        }
     }
 
     suspend fun loadCurrentDrop(
@@ -2941,3 +2986,89 @@ class GraphQLRepository(
 }
 
 internal const val DIAGNOSTICS_RESPONSE_DECODE_ERROR_CODE = "response_decode_error"
+
+private const val VIEWER_OWNED_GLOBAL_BADGES_QUERY = """
+    query ViewerAvailableBadges {
+      currentUser {
+        id
+        availableBadges {
+          setID
+          version
+        }
+      }
+    }
+"""
+
+private const val CHANNEL_AVAILABLE_DROPS_ENRICHED_QUERY = """
+    query DropsHighlightService_AvailableDrops(${'$'}channelID: ID!) {
+      channel(id: ${'$'}channelID) {
+        id
+        viewerDropCampaigns {
+          id
+          name
+          imageURL
+          detailsURL
+          accountLinkURL
+          startAt
+          endAt
+          self {
+            isAccountConnected
+          }
+          game {
+            id
+            displayName
+            boxArtURL
+          }
+          summary {
+            includesMWRequirement
+            includesSubRequirement
+            isSitewide
+            isRewardCampaign
+          }
+          localizedContent {
+            title
+            earnInstructions
+          }
+          timeBasedDrops {
+            id
+            name
+            startAt
+            endAt
+            requiredMinutesWatched
+            requiredSubs
+            self {
+              hasPreconditionsMet
+            }
+            preconditionDrops {
+              id
+              name
+            }
+            benefitEdges {
+              benefit {
+                id
+                name
+                imageAssetURL
+                distributionType
+              }
+            }
+          }
+          eventBasedDrops {
+            id
+            name
+            startAt
+            endAt
+            requiredMinutesWatched
+            requiredSubs
+            benefitEdges {
+              benefit {
+                id
+                name
+                imageAssetURL
+                distributionType
+              }
+            }
+          }
+        }
+      }
+    }
+"""

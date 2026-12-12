@@ -20,6 +20,7 @@ object LivePriorityCatchUpPolicy {
 class LivePriorityCatchUpTracker(
     private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
     private val recoveryMarginMs: Long = DEFAULT_RECOVERY_MARGIN_MS,
+    private val suppressionResetMs: Long = DEFAULT_SUPPRESSION_RESET_MS,
 ) {
     private var lastSeekRealtimeMs: Long = Long.MIN_VALUE
     private var lastSeekOffsetMs: Long? = null
@@ -44,6 +45,10 @@ class LivePriorityCatchUpTracker(
     ): Boolean {
         if (liveOffsetMs < 0L) return false
         if (liveOffsetMs <= targetOffsetMs + recoveryMarginMs) {
+            reset()
+        } else if (suppressed && lastSeekRealtimeMs != Long.MIN_VALUE &&
+            realtimeMs - lastSeekRealtimeMs >= suppressionResetMs
+        ) {
             reset()
         }
         val thresholdMs = LivePriorityCatchUpPolicy.thresholdMs(targetOffsetMs)
@@ -70,6 +75,7 @@ class LivePriorityCatchUpTracker(
     companion object {
         const val DEFAULT_COOLDOWN_MS = 15_000L
         const val DEFAULT_RECOVERY_MARGIN_MS = 2_000L
+        const val DEFAULT_SUPPRESSION_RESET_MS = 60_000L
     }
 }
 

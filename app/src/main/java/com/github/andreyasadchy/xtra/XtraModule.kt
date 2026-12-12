@@ -751,12 +751,18 @@ class XtraModule(private val application: Application) {
         )
     }
 
-    val dropsRepository by lazy {
-        DropsRepository(application, graphQLRepository, metadataCache, diagnosticsLogger)
+    val badgeLibraryRepository by lazy {
+        BadgeLibraryRepository(application, okHttpClient, graphQLRepository)
     }
 
-    val badgeLibraryRepository by lazy {
-        BadgeLibraryRepository(application, okHttpClient)
+    val dropsRepository by lazy {
+        DropsRepository(
+            application,
+            graphQLRepository,
+            metadataCache,
+            diagnosticsLogger,
+            badgeLibraryRepository,
+        )
     }
 
     val twitchPrivateGqlClient by lazy {

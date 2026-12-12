@@ -109,7 +109,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
-                    android:maxLines="1"
+                    android:maxLines="2"
                     android:textColor="#C4B5FD"
                     android:textSize="11sp"
                     tools:text="14/60m (23%) · Drop 1/3" />

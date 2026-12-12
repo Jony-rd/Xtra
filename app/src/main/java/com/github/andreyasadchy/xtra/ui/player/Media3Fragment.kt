@@ -2985,12 +2985,30 @@ class Media3Fragment : Media3PlayerFragment(), PlaybackVideoInfoHost, ClipEditor
                     "playWhenReady=${controller.playWhenReady} itemToken=${diagnosticToken(mediaId)}",
             )
         }
+        val isVod = controller.currentMediaItem?.mediaId.orEmpty().startsWith("vod:")
+        val offsetBefore = controller.currentLiveOffset.takeIf { it != Media3C.TIME_UNSET && it >= 0L } ?: 0L
+        if (!isVod && origin in listOf("user_button", "controls", "scrubber") && offsetBefore >= 15_000L) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                returnToLivePlayback()
+            }
+            return
+        }
         controller.playWhenReady = true
         controller.seekToDefaultPosition()
         val stateAfterSeek = controller.playbackState
         val prepared = controller.currentMediaItem != null &&
             (stateAfterSeek == Player.STATE_IDLE || stateAfterSeek == Player.STATE_ENDED)
         if (prepared) controller.prepare()
+        if (!isVod && origin in listOf("user_button", "controls", "scrubber")) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                delay(2_500L)
+                val c = player ?: return@launch
+                val postOffset = c.currentLiveOffset.takeIf { it != Media3C.TIME_UNSET && it >= 0L } ?: 0L
+                if (postOffset >= 15_000L && c.playbackState == Player.STATE_READY) {
+                    returnToLivePlayback()
+                }
+            }
+        }
         if (BuildConfig.DEBUG) {
             Log.d(
                 "PlaybackLifecycle",

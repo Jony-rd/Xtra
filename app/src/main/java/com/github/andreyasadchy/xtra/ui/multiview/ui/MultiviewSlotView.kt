@@ -279,7 +279,7 @@ class MultiviewSlotView(context: Context) : FrameLayout(context) {
 
     private fun updateResponsiveControls() {
         if (!isLaidOut && width == 0) return
-        binding.qualityBadge.isVisible = qualityLabelAvailable && width >= dp(140)
+        binding.qualityBadge.isVisible = binding.infoBar.isVisible && qualityLabelAvailable && width >= dp(140)
         binding.audioIcon.isVisible = binding.infoBar.isVisible && width >= dp(100)
     }
 

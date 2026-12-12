@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.github.andreyasadchy.xtra.R
 import com.github.andreyasadchy.xtra.model.ui.TwitchGlobalBadge
+import com.github.andreyasadchy.xtra.ui.drops.DropsFragment
 import com.github.andreyasadchy.xtra.ui.main.MainActivity
 
 /** "New badge" alert. One notification holds every new badge of a check. */
@@ -42,6 +43,8 @@ internal object BadgeAlertNotifier {
             context,
             REQUEST_CODE,
             Intent(context, MainActivity::class.java).apply {
+                action = MainActivity.INTENT_OPEN_DROPS
+                putExtra(MainActivity.EXTRA_DROPS_TAB, DropsFragment.TAB_BADGES)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,

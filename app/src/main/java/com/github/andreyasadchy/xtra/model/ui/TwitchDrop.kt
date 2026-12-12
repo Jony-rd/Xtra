@@ -22,14 +22,20 @@ enum class TwitchDropImageSource {
 data class TwitchDropBenefit(
     val name: String?,
     val imageUrl: String?,
+    val distributionType: String? = null,
 ) {
     val isBadge: Boolean
-        get() = name?.contains("badge", ignoreCase = true) == true ||
+        get() = distributionType.equals("BADGE", ignoreCase = true) ||
+            name?.contains("badge", ignoreCase = true) == true ||
             name?.contains("recap", ignoreCase = true) == true ||
             name?.contains("collection", ignoreCase = true) == true
 
+    val isEmote: Boolean
+        get() = distributionType.equals("EMOTE", ignoreCase = true)
+
     val isGameItem: Boolean
-        get() = !isBadge && !name.isNullOrBlank()
+        get() = distributionType.equals("DIRECT_ENTITLEMENT", ignoreCase = true) ||
+            (!isBadge && !isEmote && !name.isNullOrBlank())
 
     /** The name to show. Null when Twitch sent nothing useful (blank or just "Twitch"). */
     val displayName: String?
@@ -66,6 +72,15 @@ data class TwitchDrop(
     val dropEndTime: String? = null,
     // 1-based day of the campaign that this drop belongs to, from Twitch's own windows.
     val dayIndex: Int? = null,
+    val requiredSubs: Int = 0,
+    val isAccountConnected: Boolean = true,
+    val accountLinkUrl: String? = null,
+    val hasPreconditionsMet: Boolean = true,
+    val preconditionDropNames: List<String> = emptyList(),
+    val earnInstructions: String? = null,
+    val requiredDays: Int? = null,
+    val earnedDays: Int? = null,
+    val awardedAt: String? = null,
 ) {
     val displayedCurrentMinutesWatched: Int
         get() = clampMinutesWatched(currentMinutesWatched, requiredMinutesWatched)
@@ -91,17 +106,34 @@ data class TwitchDrop(
             requiredMinutesWatched > 0 &&
             currentMinutesWatched >= requiredMinutesWatched
 
+    val isEmote: Boolean
+        get() = benefits.any { it.isEmote }
+
     val isBadge: Boolean
-        get() = benefits.any { it.isBadge } ||
+        get() = isRewardCampaign ||
+            benefits.any { it.isBadge } ||
             name?.contains("badge", ignoreCase = true) == true ||
             name?.contains("recap", ignoreCase = true) == true
 
-    /**
-     * Only a badge is named. Twitch gives no reliable type for other rewards, and many
-     * badge names do not contain the word "badge", so guessing "in-game item" is wrong.
-     */
+    val isInGameItem: Boolean
+        get() = !isBadge &&
+            !isEmote &&
+            (
+                benefits.any { it.distributionType.equals("DIRECT_ENTITLEMENT", ignoreCase = true) } ||
+                    (!isRewardCampaign && !gameName.isNullOrBlank()) ||
+                    benefits.any { it.isGameItem }
+                )
+
+    val isSubscriptionDrop: Boolean
+        get() = requiredSubs > 0
+
     val dropTypeLabel: String?
-        get() = if (isBadge) "Badge" else null
+        get() = when {
+            isBadge -> "Badge"
+            isEmote -> "Emote"
+            isInGameItem -> "In-Game Item"
+            else -> null
+        }
 
     val dayLabel: String?
         get() {
@@ -134,6 +166,10 @@ data class TwitchDropCampaign(
     val gameId: String? = null,
     val imageSource: TwitchDropImageSource = TwitchDropImageSource.ORIGINAL,
     val gameSlug: String? = null,
+    val isAccountConnected: Boolean = true,
+    val accountLinkUrl: String? = null,
+    val earnInstructions: String? = null,
+    val isRewardCampaign: Boolean = false,
 )
 
 @Serializable
@@ -145,14 +181,33 @@ data class TwitchDropCatalogItem(
     val startTime: String? = null,
     val endTime: String? = null,
     val dayIndex: Int? = null,
+    val requiredSubs: Int = 0,
+    val hasPreconditionsMet: Boolean = true,
+    val preconditionDropNames: List<String> = emptyList(),
 ) {
+    val isEmote: Boolean
+        get() = benefits.any { it.isEmote }
+
     val isBadge: Boolean
         get() = benefits.any { it.isBadge } ||
             name?.contains("badge", ignoreCase = true) == true ||
             name?.contains("recap", ignoreCase = true) == true
 
+    val isInGameItem: Boolean
+        get() = !isBadge &&
+            !isEmote &&
+            (
+                benefits.any { it.distributionType.equals("DIRECT_ENTITLEMENT", ignoreCase = true) } ||
+                    benefits.isNotEmpty()
+                )
+
     val dropTypeLabel: String?
-        get() = if (isBadge) "Badge" else null
+        get() = when {
+            isBadge -> "Badge"
+            isEmote -> "Emote"
+            isInGameItem -> "In-Game Item"
+            else -> null
+        }
 
     val dayLabel: String?
         get() {
@@ -178,6 +233,10 @@ data class TwitchChannelDropCampaign(
     val localizedTitle: String?,
     val earnInstructions: String?,
     val drops: List<TwitchChannelDrop>,
+    val isAccountConnected: Boolean = true,
+    val accountLinkUrl: String? = null,
+    val externalUrl: String? = null,
+    val requiredDays: Int? = null,
 )
 
 data class TwitchChannelDrop(
@@ -190,20 +249,34 @@ data class TwitchChannelDrop(
     val benefits: List<TwitchDropBenefit>,
     val isEventBased: Boolean,
     val dayIndex: Int? = null,
+    val hasPreconditionsMet: Boolean = true,
+    val preconditionDropNames: List<String> = emptyList(),
+    val requiredDays: Int? = null,
 ) {
     val isWatchTimeDrop: Boolean
         get() = requiredMinutesWatched > 0 && requiredSubs == 0
-
     val isSubscriptionDrop: Boolean
         get() = requiredSubs > 0
+
+    val isEmote: Boolean
+        get() = benefits.any { it.isEmote }
 
     val isBadge: Boolean
         get() = benefits.any { it.isBadge } ||
             name?.contains("badge", ignoreCase = true) == true ||
             name?.contains("recap", ignoreCase = true) == true
 
+    fun resolvedTypeLabel(campaign: TwitchChannelDropCampaign? = null): String? = when {
+        isBadge || campaign?.isRewardCampaign == true -> "Badge"
+        isEmote -> "Emote"
+        benefits.any { it.distributionType.equals("DIRECT_ENTITLEMENT", ignoreCase = true) } -> "In-Game Item"
+        campaign != null && !campaign.isRewardCampaign && !campaign.gameId.isNullOrBlank() -> "In-Game Item"
+        !isBadge && !isEmote && benefits.isNotEmpty() -> "In-Game Item"
+        else -> null
+    }
+
     val dropTypeLabel: String?
-        get() = if (isBadge) "Badge" else null
+        get() = resolvedTypeLabel(null)
 
     val dayLabel: String?
         get() {

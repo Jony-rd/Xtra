@@ -170,6 +170,9 @@ data class FollowingOverviewCacheSnapshot(
 data class DropsCacheSnapshot(
     val drops: List<TwitchDrop> = emptyList(),
     val campaigns: List<TwitchDropCampaign> = emptyList(),
+    val gameEventDrops: List<TwitchDrop> = emptyList(),
+    val completedRewardCampaignIds: Set<String> = emptySet(),
+    val completedRewardDrops: List<TwitchDrop> = emptyList(),
 )
 
 /**
@@ -806,6 +809,9 @@ class MetadataCache(
             DropsCacheSnapshot(
                 drops = payload.drops.map { it.copy(dropInstanceId = null) },
                 campaigns = payload.campaigns,
+                gameEventDrops = payload.gameEventDrops.map { it.copy(dropInstanceId = null) },
+                completedRewardCampaignIds = payload.completedRewardCampaignIds,
+                completedRewardDrops = payload.completedRewardDrops.map { it.copy(dropInstanceId = null) },
             )
         }
     }
@@ -819,6 +825,9 @@ class MetadataCache(
             userId = userId,
             drops = snapshot.drops.map { it.copy(dropInstanceId = null) },
             campaigns = snapshot.campaigns,
+            gameEventDrops = snapshot.gameEventDrops.map { it.copy(dropInstanceId = null) },
+            completedRewardCampaignIds = snapshot.completedRewardCampaignIds,
+            completedRewardDrops = snapshot.completedRewardDrops.map { it.copy(dropInstanceId = null) },
         )
         writePayload(
             kind = TWITCH_DROPS_KIND,
@@ -1069,6 +1078,9 @@ private data class CachedDropsPayload(
     val userId: String? = null,
     val drops: List<TwitchDrop> = emptyList(),
     val campaigns: List<TwitchDropCampaign> = emptyList(),
+    val gameEventDrops: List<TwitchDrop> = emptyList(),
+    val completedRewardCampaignIds: Set<String> = emptySet(),
+    val completedRewardDrops: List<TwitchDrop> = emptyList(),
 )
 
 @Serializable

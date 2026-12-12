@@ -2,9 +2,14 @@ package com.github.andreyasadchy.xtra.repository
 
 import android.content.Context
 import com.github.andreyasadchy.xtra.model.ui.TwitchGlobalBadge
+import com.github.andreyasadchy.xtra.util.C
+import com.github.andreyasadchy.xtra.util.TwitchApiHelper
 import com.github.andreyasadchy.xtra.util.prefs
+import com.github.andreyasadchy.xtra.util.tokenPrefs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,23 +32,42 @@ data class BadgeLibraryState(
 
 /**
  * Reads Twitch's global chat badges from the free public JSON API of drops.sunkwi.com.
- * Only badges that can be earned right now are kept, so the list never shows an ended badge.
+ * Only free badges that can be earned right now are kept (subscription-gated and ended badges are omitted).
  */
 class BadgeLibraryRepository(
     private val context: Context,
     private val okHttpClient: Lazy<OkHttpClient>,
+    private val graphQLRepository: GraphQLRepository? = null,
 ) {
     private val _state = MutableStateFlow(BadgeLibraryState())
     val state: StateFlow<BadgeLibraryState> = _state.asStateFlow()
     private val refreshMutex = Mutex()
 
+    @Volatile
+    private var ownedTwitchIds: Set<String> = emptySet()
+
+    @Volatile
+    private var completedCampaignIds: Set<String> = emptySet()
+
     suspend fun refresh(force: Boolean = true): BadgeLibraryState = refreshMutex.withLock {
         if (!force && _state.value.loaded) return _state.value
         _state.update { it.copy(loading = true) }
         try {
-            val badges = withTimeout(25_000L) { fetch() }
+            val (rawBadges, ownedIds) = withTimeout(25_000L) {
+                coroutineScope {
+                    val badgesDeferred = async { fetch() }
+                    val ownedDeferred = async { fetchOwnedGlobalBadgeIds() }
+                    val badges = badgesDeferred.await()
+                    val owned = ownedDeferred.await()
+                    badges to owned
+                }
+            }
+            if (ownedIds != null) {
+                ownedTwitchIds = ownedIds
+            }
+            val updated = applyOwnership(rawBadges)
             _state.update {
-                it.copy(badges = badges, loading = false, loaded = true, error = null)
+                it.copy(badges = updated, loading = false, loaded = true, error = null)
             }
         } catch (error: CancellationException) {
             _state.update { it.copy(loading = false) }
@@ -52,6 +76,50 @@ class BadgeLibraryRepository(
             _state.update { it.copy(loading = false, error = error) }
         }
         _state.value
+    }
+
+    fun reapplyOwnershipState(completedRewardCampaignIds: Set<String> = emptySet()) {
+        completedCampaignIds = completedRewardCampaignIds
+        val current = _state.value
+        if (current.badges.isEmpty()) return
+        val updated = applyOwnership(current.badges)
+        if (updated != current.badges) {
+            _state.update { it.copy(badges = updated) }
+        }
+    }
+
+    fun toggleManualChecked(badgeId: String) {
+        if (badgeId.isBlank()) return
+        val userKey = manualCheckedKey()
+        val preferences = context.prefs()
+        val currentSet = preferences.getStringSet(userKey, emptySet()).orEmpty().toMutableSet()
+        if (!currentSet.add(badgeId)) {
+            currentSet.remove(badgeId)
+        }
+        preferences.edit().putStringSet(userKey, currentSet).apply()
+        _state.update { state ->
+            state.copy(
+                badges = state.badges.map { badge ->
+                    if (badge.id == badgeId) {
+                        badge.copy(isManuallyChecked = badgeId in currentSet)
+                    } else {
+                        badge
+                    }
+                },
+            )
+        }
+    }
+
+    fun repeatTimesFor(vararg names: String?): Int? {
+        val candidates = names.mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+        if (candidates.isEmpty()) return null
+        val badges = _state.value.badges
+        return badges.firstOrNull { badge ->
+            candidates.any { candidate ->
+                badge.campaignName.equals(candidate, ignoreCase = true) ||
+                    badge.title.equals(candidate, ignoreCase = true)
+            }
+        }?.repeatTimes
     }
 
     /**
@@ -67,9 +135,41 @@ class BadgeLibraryRepository(
             return emptyList()
         }
         val seen = preferences.getStringSet(KEY_SEEN, emptySet()).orEmpty()
-        val unseen = badges.filterNot { it.id in seen }
+        val unseen = badges.filterNot { it.id in seen || it.isOwnedOnTwitch }
         preferences.edit().putStringSet(KEY_SEEN, ids).apply()
         return unseen
+    }
+
+    private fun applyOwnership(badges: List<TwitchGlobalBadge>): List<TwitchGlobalBadge> {
+        val owned = ownedTwitchIds
+        val completedCampaigns = completedCampaignIds
+        val manualChecked = context.prefs().getStringSet(manualCheckedKey(), emptySet()).orEmpty()
+        return badges.map { badge ->
+            val ownedOnTwitch = badge.id in owned ||
+                (!badge.campaignId.isNullOrBlank() && badge.campaignId in completedCampaigns)
+            badge.copy(
+                isOwnedOnTwitch = ownedOnTwitch,
+                isManuallyChecked = badge.id in manualChecked,
+            )
+        }
+    }
+
+    private fun currentUserId(): String? =
+        context.tokenPrefs().getString(C.USER_ID, null)?.takeIf { it.isNotBlank() }
+
+    private fun manualCheckedKey(): String =
+        "$KEY_MANUAL_CHECKED_PREFIX${currentUserId() ?: "anon"}"
+
+    private suspend fun fetchOwnedGlobalBadgeIds(): Set<String>? {
+        val repo = graphQLRepository ?: return null
+        val headers = TwitchApiHelper.getGQLHeaders(context, true)
+        if (headers[C.HEADER_TOKEN].isNullOrBlank()) return null
+        return runCatching {
+            repo.loadViewerOwnedGlobalBadgeIds(
+                context.prefs().getString(C.NETWORK_LIBRARY, C.OKHTTP),
+                headers,
+            )
+        }.getOrNull()
     }
 
     private suspend fun fetch(): List<TwitchGlobalBadge> = withContext(Dispatchers.IO) {
@@ -95,19 +195,25 @@ class BadgeLibraryRepository(
                 val requirement = badge.optJSONObject("requirement") ?: continue
                 // Permanent badges (Twitch's own description) are not a live event.
                 if (!requirement.stringOrNull("source").equals("DROPS", ignoreCase = true)) continue
+                val requiredSubs = requirement.optInt("requiredSubs").coerceAtLeast(0)
+                // Hide subscription-gated badges completely.
+                if (requiredSubs > 0) continue
                 val start = requirement.stringOrNull("startAt").toInstantOrNull()
                 val end = requirement.stringOrNull("endAt").toInstantOrNull()
                 if (start != null && start > now) continue
                 if (end != null && end <= now) continue
                 val title = badge.stringOrNull("title") ?: continue
                 val repeat = requirement.optJSONObject("repeat")
+                val campaignId = requirement.stringOrNull("campaignId")
+                    ?: badge.stringOrNull("campaignId")
+                    ?: requirement.optJSONObject("campaign")?.stringOrNull("id")
                 add(
                     TwitchGlobalBadge(
                         id = "$setId/$versionId",
                         title = title,
                         imageUrl = badge.stringOrNull("imageUrl2x") ?: badge.stringOrNull("imageUrl1x"),
                         requiredMinutes = requirement.optInt("requiredMinutes").coerceAtLeast(0),
-                        requiredSubs = requirement.optInt("requiredSubs").coerceAtLeast(0),
+                        requiredSubs = requiredSubs,
                         watchTimeOnly = requirement.optBoolean("watchTimeOnly", false),
                         channelCount = requirement.optInt("channelCount").coerceAtLeast(0),
                         channelLogin = requirement.optJSONArray("channels")
@@ -119,6 +225,7 @@ class BadgeLibraryRepository(
                         endAt = requirement.stringOrNull("endAt"),
                         isCollection = requirement.optJSONObject("collection") != null,
                         repeatTimes = repeat?.optInt("times")?.takeIf { it > 1 },
+                        campaignId = campaignId,
                     ),
                 )
             }
@@ -139,5 +246,6 @@ class BadgeLibraryRepository(
         const val URL = "https://drops.sunkwi.com/api/twitch/badges"
         const val KEY_SEEN = "badge_alert_seen_ids"
         const val KEY_INITIALIZED = "badge_alert_initialized"
+        const val KEY_MANUAL_CHECKED_PREFIX = "badge_manual_checked_ids_"
     }
 }

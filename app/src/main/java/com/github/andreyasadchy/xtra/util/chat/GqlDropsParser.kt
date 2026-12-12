@@ -37,20 +37,27 @@ data class DropClaimUpdate(
     val claimed: Boolean,
 )
 
+data class ParsedInventoryExtras(
+    val drops: List<TwitchDrop>,
+    val gameEventDrops: List<TwitchDrop> = emptyList(),
+    val completedRewardCampaignIds: Set<String> = emptySet(),
+    val completedRewardDrops: Map<String, TwitchDrop> = emptyMap(),
+)
+
 internal object GqlDropsParser {
 
-    fun parseInventory(body: String): List<TwitchDrop>? {
+    fun parseInventory(body: String): List<TwitchDrop>? = parseInventoryExtras(body)?.drops
+
+    fun parseInventoryExtras(body: String): ParsedInventoryExtras? {
         val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
 
         if (root.optJSONArray("errors")?.length()?.let { it > 0 } == true) {
             return null
         }
 
-        val inventory = root
-            .optJSONObject("data")
-            ?.optJSONObject("currentUser")
-            ?.optJSONObject("inventory")
-            ?: return null
+        val data = root.optJSONObject("data") ?: return null
+        val currentUser = data.optJSONObject("currentUser") ?: return null
+        val inventory = currentUser.optJSONObject("inventory") ?: return null
 
         // Distinguish "valid empty inventory" from "Twitch changed the schema".
         if (!inventory.has("dropCampaignsInProgress")) {
@@ -58,19 +65,25 @@ internal object GqlDropsParser {
         }
 
         val campaigns = inventory.optJSONArray("dropCampaignsInProgress")
-            ?: return emptyList()
+            ?: return ParsedInventoryExtras(drops = emptyList())
 
-        return buildList {
+        val inProgressDrops = buildList {
             for (campaignIndex in 0 until campaigns.length()) {
                 val campaign =
                     campaigns.optJSONObject(campaignIndex) ?: continue
 
                 val campaignId = campaign.optionalString("id")
                 val campaignName = campaign.optionalString("name")
+                val isAccountConnected = campaign.optJSONObject("self")
+                    ?.optBoolean("isAccountConnected", true) ?: true
+                val accountLinkUrl = campaign.optionalString("accountLinkURL", "accountLinkUrl")
+                val earnInstructions = campaign.optJSONObject("localizedContent")
+                    ?.optionalString("earnInstructions")
+                    ?: campaign.optionalString("earnInstructions")
 
                 val game = campaign.optJSONObject("game")
                 val gameName = game?.optionalString("displayName", "name")
-                val gameImageUrl = game?.optionalString("boxArtURL")
+                val gameImageUrl = game?.optionalString("boxArtURL", "boxArtUrl")
 
                 val drops = campaign.optJSONArray("timeBasedDrops") ?: continue
                 val dropObjects = drops.objects()
@@ -80,12 +93,18 @@ internal object GqlDropsParser {
 
                 for (drop in dropObjects) {
                     val id = drop.optionalString("id") ?: continue
+                    val requiredSubs = (drop.optionalInt("requiredSubs") ?: 0).coerceAtLeast(0)
+                    if (requiredSubs > 0) continue
                     val self = drop.optJSONObject("self")
 
                     val required =
                         drop.optionalInt("requiredMinutesWatched") ?: 0
                     val current =
                         self?.optionalInt("currentMinutesWatched") ?: 0
+                    val hasPreconditionsMet = self?.optBoolean("hasPreconditionsMet", true) ?: true
+                    val preconditionNames = drop.optJSONArray("preconditionDrops")
+                        .objects()
+                        .mapNotNull { it.optionalString("name") }
 
                     val benefits = parseBenefits(drop)
                     val benefit = benefits.firstOrNull()
@@ -110,19 +129,151 @@ internal object GqlDropsParser {
                                 self?.optionalString("dropInstanceID"),
                             currentMinutesWatched = clampMinutesWatched(current, required.coerceAtLeast(0)),
                             requiredMinutesWatched = required.coerceAtLeast(0),
-                                isClaimed =
-                                    self?.optBoolean("isClaimed", false) == true,
-                                benefits = benefits,
-                                campaignStartTime = campaignStart,
-                                campaignEndTime = campaignEnd,
-                                dropStartTime = dropStart,
-                                dropEndTime = dropEnd,
-                                dayIndex = dayIndexFor(dropStart, dayStarts),
-                            ),
+                            isClaimed =
+                                self?.optBoolean("isClaimed", false) == true,
+                            benefits = benefits,
+                            campaignStartTime = campaignStart,
+                            campaignEndTime = campaignEnd,
+                            dropStartTime = dropStart,
+                            dropEndTime = dropEnd,
+                            dayIndex = dayIndexFor(dropStart, dayStarts),
+                            requiredSubs = requiredSubs,
+                            isAccountConnected = isAccountConnected,
+                            accountLinkUrl = accountLinkUrl,
+                            hasPreconditionsMet = hasPreconditionsMet,
+                            preconditionDropNames = preconditionNames,
+                            earnInstructions = earnInstructions,
+                        ),
                     )
                 }
             }
         }.mergeById(::mergeDrops)
+
+        val gameEventDrops = inventory.optJSONArray("gameEventDrops").objects().mapNotNull { eventDrop ->
+            val id = eventDrop.optionalString("id") ?: return@mapNotNull null
+            val benefit = eventDrop.optJSONObject("benefit")?.let { b ->
+                TwitchDropBenefit(
+                    name = b.optionalString("name"),
+                    imageUrl = b.optionalString("imageAssetURL", "imageURL"),
+                    distributionType = b.optionalString("distributionType") ?: "DIRECT_ENTITLEMENT",
+                )
+            }
+            val benefits = listOfNotNull(benefit).ifEmpty { parseBenefits(eventDrop) }
+            val game = eventDrop.optJSONObject("game")
+            val dropName = eventDrop.optionalString("name") ?: benefit?.name
+            val imageUrl = benefits.firstOrNull()?.imageUrl
+                ?: eventDrop.optionalString("imageURL", "imageUrl", "imageAssetURL")
+                ?: game?.optionalString("boxArtURL", "boxArtUrl")
+            val awardedAt = eventDrop.optionalString("lastAwardedAt", "awardedAt")
+            TwitchDrop(
+                id = id,
+                campaignId = eventDrop.optionalString("campaignID", "campaignId"),
+                campaignName = eventDrop.optionalString("campaignName"),
+                gameName = game?.optionalString("displayName", "name") ?: eventDrop.optionalString("gameName"),
+                name = dropName,
+                rewardName = benefits.firstOrNull()?.name ?: dropName,
+                imageUrl = imageUrl,
+                imageSource = if (benefits.firstOrNull()?.imageUrl != null) {
+                    TwitchDropImageSource.ORIGINAL
+                } else {
+                    TwitchDropImageSource.GAME_BOX_ART
+                },
+                currentMinutesWatched = 0,
+                requiredMinutesWatched = 0,
+                isClaimed = true,
+                benefits = benefits,
+                awardedAt = awardedAt,
+            )
+        }.distinctBy(TwitchDrop::id)
+
+        val completedRewardCampaignIds = linkedSetOf<String>()
+        val completedRewardDrops = linkedMapOf<String, TwitchDrop>()
+        val rewardCampaignNodes = (
+            inventory.optJSONArray("completedRewardCampaigns").objects() +
+                currentUser.optJSONArray("completedRewardCampaigns").objects() +
+                currentUser.optJSONArray("rewardCampaignsAvailableToUser").objects()
+            )
+        for (rc in rewardCampaignNodes) {
+            val rcId = rc.optionalString("id") ?: continue
+            val status = rc.optionalString("status")?.trim()?.uppercase(Locale.ROOT)
+            val isCompleted = status in setOf("COMPLETE", "COMPLETED") ||
+                rc.optJSONObject("self")?.optBoolean("isCompleted", false) == true ||
+                rc.optJSONObject("self")?.optBoolean("hasClaimed", false) == true
+            val unlock = rc.optJSONObject("unlockRequirements")
+            val minuteGoal = (unlock?.optionalInt("minuteWatchedGoal") ?: 0).coerceAtLeast(0)
+            val subsGoal = (unlock?.optionalInt("subsGoal") ?: 0).coerceAtLeast(0)
+            if (subsGoal > 0) continue
+
+            val currentMinutes = (rc.optJSONObject("self")?.optionalInt("currentMinutesWatched")
+                ?: rc.optionalInt("currentMinutesWatched")
+                ?: if (isCompleted) minuteGoal else 0).coerceAtLeast(0)
+            val campName = rc.optionalString("name", "brand")
+            val campImg = rc.optJSONObject("image")?.optionalString("image1xURL", "imageURL")
+            val game = rc.optJSONObject("game")
+            val gameName = game?.optionalString("displayName", "name")
+            val startsAt = rc.optionalString("startsAt", "startAt", "startTime", "startDate")
+            val endsAt = rc.optionalString("endsAt", "endAt", "endTime", "endDate")
+            val instructions = rc.optionalString("instructions", "summary")
+            val requiredDays = unlock?.optionalInt("days", "requiredDays", "dayGoal")
+                ?: extractRequiredDays(instructions)
+            val earnedDays = rc.optJSONObject("self")?.optionalInt("earnedDays", "daysCompleted")
+
+            if (isCompleted) {
+                completedRewardCampaignIds += rcId
+            }
+
+            val rewards = rc.optJSONArray("rewards").objects()
+            for (reward in rewards) {
+                val rewardId = reward.optionalString("id") ?: continue
+                val rewardClaimed = isCompleted ||
+                    reward.optJSONObject("self")?.optBoolean("isClaimed", false) == true ||
+                    reward.optBoolean("isClaimed", false)
+                val rewardEarned = rewardClaimed || currentMinutes > 0
+                if (!rewardEarned) continue
+                if (rewardClaimed) completedRewardCampaignIds += rewardId
+                val rewardName = reward.optionalString("name") ?: campName
+                val rewardImage = reward.optJSONObject("thumbnailImage")?.optionalString("image1xURL", "imageURL")
+                    ?: reward.optJSONObject("bannerImage")?.optionalString("image1xURL", "imageURL")
+                    ?: campImg
+                val drop = TwitchDrop(
+                    id = rewardId,
+                    campaignId = rcId,
+                    campaignName = campName,
+                    gameName = gameName,
+                    name = rewardName,
+                    rewardName = rewardName,
+                    imageUrl = rewardImage,
+                    currentMinutesWatched = clampMinutesWatched(
+                        if (rewardClaimed && minuteGoal > 0) minuteGoal else currentMinutes,
+                        minuteGoal,
+                    ),
+                    requiredMinutesWatched = minuteGoal,
+                    isClaimed = rewardClaimed,
+                    benefits = listOf(
+                        TwitchDropBenefit(
+                            name = rewardName,
+                            imageUrl = rewardImage,
+                            distributionType = "BADGE",
+                        ),
+                    ),
+                    campaignStartTime = startsAt,
+                    campaignEndTime = reward.optionalString("earnableUntil") ?: endsAt,
+                    isRewardCampaign = true,
+                    earnInstructions = instructions,
+                    requiredDays = requiredDays,
+                    earnedDays = earnedDays,
+                    awardedAt = if (rewardClaimed) reward.optionalString("earnableUntil") ?: endsAt else null,
+                )
+                completedRewardDrops[rewardId] = drop
+            }
+        }
+
+        return ParsedInventoryExtras(
+            drops = inProgressDrops,
+            gameEventDrops = gameEventDrops,
+            completedRewardCampaignIds = completedRewardCampaignIds,
+            completedRewardDrops = completedRewardDrops,
+        )
     }
 
     fun parseDashboard(body: String): List<TwitchDropCampaign>? {
@@ -164,14 +315,15 @@ internal object GqlDropsParser {
                     ?: campaign.optJSONArray("drops")
                     ?: JSONArray()
                 val catalog = parseCatalogDrops(drops)
+                if (drops.length() > 0 && catalog.isEmpty()) continue
                 add(
                     TwitchDropCampaign(
                         id = id,
                         name = campaign.optionalString("name"),
                         gameName = game?.optionalString("displayName", "name"),
                         imageUrl = gameImage,
-                        startTime = campaign.optionalString("startTime", "startDate"),
-                        endTime = campaign.optionalString("endTime", "endDate"),
+                        startTime = campaign.optionalString("startTime", "startDate", "startAt"),
+                        endTime = campaign.optionalString("endTime", "endDate", "endAt"),
                         isUpcoming = campaign.optBoolean(
                             "isUpcoming",
                             campaign.optionalString("status")?.equals("UPCOMING", true) == true,
@@ -182,6 +334,14 @@ internal object GqlDropsParser {
                             TwitchDropImageSource.GAME_BOX_ART
                         } else TwitchDropImageSource.ORIGINAL,
                         gameSlug = game?.optionalString("slug", "urlSlug"),
+                        isAccountConnected = campaign.optJSONObject("self")
+                            ?.optBoolean("isAccountConnected", true) ?: true,
+                        accountLinkUrl = campaign.optionalString("accountLinkURL", "accountLinkUrl"),
+                        earnInstructions = campaign.optJSONObject("localizedContent")
+                            ?.optionalString("earnInstructions")
+                            ?: campaign.optionalString("earnInstructions"),
+                        isRewardCampaign = campaign.optJSONObject("summary")
+                            ?.optBoolean("isRewardCampaign", false) == true,
                     ),
                 )
             }
@@ -198,8 +358,8 @@ internal object GqlDropsParser {
 
         val game = campaign.optJSONObject("game")
         val drops = campaign.optJSONArray("timeBasedDrops") ?: JSONArray()
-        val campaignStart = campaign.optionalString("startTime", "startDate", "startAt")
         val catalog = parseCatalogDrops(drops)
+        if (drops.length() > 0 && catalog.isEmpty()) return null
         val campaignImage = campaign.optionalString(
             "imageURL",
             "imageUrl",
@@ -230,6 +390,14 @@ internal object GqlDropsParser {
                 TwitchDropImageSource.GAME_BOX_ART
             } else TwitchDropImageSource.ORIGINAL,
             gameSlug = game?.optionalString("slug", "urlSlug"),
+            isAccountConnected = campaign.optJSONObject("self")
+                ?.optBoolean("isAccountConnected", true) ?: true,
+            accountLinkUrl = campaign.optionalString("accountLinkURL", "accountLinkUrl"),
+            earnInstructions = campaign.optJSONObject("localizedContent")
+                ?.optionalString("earnInstructions")
+                ?: campaign.optionalString("earnInstructions"),
+            isRewardCampaign = campaign.optJSONObject("summary")
+                ?.optBoolean("isRewardCampaign", false) == true,
         )
     }
 
@@ -262,6 +430,15 @@ internal object GqlDropsParser {
             dropStartTime = first.dropStartTime ?: second.dropStartTime,
             dropEndTime = first.dropEndTime ?: second.dropEndTime,
             dayIndex = first.dayIndex ?: second.dayIndex,
+            requiredSubs = maxOf(first.requiredSubs, second.requiredSubs),
+            isAccountConnected = first.isAccountConnected && second.isAccountConnected,
+            accountLinkUrl = first.accountLinkUrl ?: second.accountLinkUrl,
+            hasPreconditionsMet = first.hasPreconditionsMet && second.hasPreconditionsMet,
+            preconditionDropNames = first.preconditionDropNames.ifEmpty { second.preconditionDropNames },
+            earnInstructions = first.earnInstructions ?: second.earnInstructions,
+            requiredDays = first.requiredDays ?: second.requiredDays,
+            earnedDays = first.earnedDays ?: second.earnedDays,
+            awardedAt = first.awardedAt ?: second.awardedAt,
             isRewardCampaign = first.isRewardCampaign || second.isRewardCampaign,
         )
     }
@@ -283,6 +460,10 @@ internal object GqlDropsParser {
             drops = (first.drops + second.drops).mergeById(::mergeCatalogDrops),
             gameId = first.gameId ?: second.gameId,
             gameSlug = first.gameSlug ?: second.gameSlug,
+            isAccountConnected = first.isAccountConnected && second.isAccountConnected,
+            accountLinkUrl = first.accountLinkUrl ?: second.accountLinkUrl,
+            earnInstructions = first.earnInstructions ?: second.earnInstructions,
+            isRewardCampaign = first.isRewardCampaign || second.isRewardCampaign,
         )
     }
 
@@ -296,6 +477,9 @@ internal object GqlDropsParser {
         startTime = first.startTime ?: second.startTime,
         endTime = first.endTime ?: second.endTime,
         dayIndex = first.dayIndex ?: second.dayIndex,
+        requiredSubs = maxOf(first.requiredSubs, second.requiredSubs),
+        hasPreconditionsMet = first.hasPreconditionsMet && second.hasPreconditionsMet,
+        preconditionDropNames = first.preconditionDropNames.ifEmpty { second.preconditionDropNames },
     )
 
     private fun mergeBenefits(
@@ -382,6 +566,11 @@ internal object GqlDropsParser {
                                     drop.optionalString("startAt", "startTime", "startDate"),
                                     dayStarts,
                                 ),
+                                hasPreconditionsMet = drop.optJSONObject("self")
+                                    ?.optBoolean("hasPreconditionsMet", true) ?: true,
+                                preconditionDropNames = drop.optJSONArray("preconditionDrops")
+                                    .objects()
+                                    .mapNotNull { it.optionalString("name") },
                             ),
                         )
                     }
@@ -408,6 +597,10 @@ internal object GqlDropsParser {
                 localizedTitle = localizedContent?.optionalString("title"),
                 earnInstructions = localizedContent?.optionalString("earnInstructions"),
                 drops = drops,
+                isAccountConnected = campaign.optJSONObject("self")
+                    ?.optBoolean("isAccountConnected", true) ?: true,
+                accountLinkUrl = campaign.optionalString("accountLinkURL", "accountLinkUrl"),
+                externalUrl = campaign.optionalString("externalURL", "aboutURL"),
             )
         }
     }
@@ -441,6 +634,10 @@ internal object GqlDropsParser {
             if (minuteWatchedGoal <= 0 || subsGoal > 0) return@mapNotNull null
 
             val campaignName = campaign.optionalString("name", "brand")
+            val instructions = campaign.optionalString("instructions", "summary")
+            val externalUrl = campaign.optionalString("externalURL", "aboutURL")
+            val requiredDays = unlock?.optionalInt("days", "requiredDays", "dayGoal")
+                ?: extractRequiredDays(instructions) ?: extractRequiredDays(campaign.optionalString("summary"))
             val game = campaign.optJSONObject("game")
             val campaignImage = campaign.optJSONObject("image")?.optionalString("image1xURL", "imageURL")
             val rewardsArray = campaign.optJSONArray("rewards").objects()
@@ -459,8 +656,11 @@ internal object GqlDropsParser {
                         ?: reward.optJSONObject("bannerImage")?.optionalString("image1xURL", "imageURL")
                         ?: campaignImage
                     val benefits = listOfNotNull(
-                        rewardName?.let { name -> TwitchDropBenefit(name = name, imageUrl = rewardImage) }
-                            ?: rewardImage?.let { url -> TwitchDropBenefit(name = null, imageUrl = url) },
+                        rewardName?.let { name ->
+                            TwitchDropBenefit(name = name, imageUrl = rewardImage, distributionType = "BADGE")
+                        } ?: rewardImage?.let { url ->
+                            TwitchDropBenefit(name = null, imageUrl = url, distributionType = "BADGE")
+                        },
                     )
                     TwitchChannelDrop(
                         id = rewardId,
@@ -471,12 +671,16 @@ internal object GqlDropsParser {
                         requiredSubs = 0,
                         benefits = benefits,
                         isEventBased = false,
+                        requiredDays = requiredDays,
                     )
                 }.distinctBy(TwitchChannelDrop::id)
             } else {
                 val benefits = listOfNotNull(
-                    campaignName?.let { name -> TwitchDropBenefit(name = name, imageUrl = campaignImage) }
-                        ?: campaignImage?.let { url -> TwitchDropBenefit(name = null, imageUrl = url) },
+                    campaignName?.let { name ->
+                        TwitchDropBenefit(name = name, imageUrl = campaignImage, distributionType = "BADGE")
+                    } ?: campaignImage?.let { url ->
+                        TwitchDropBenefit(name = null, imageUrl = url, distributionType = "BADGE")
+                    },
                 )
                 listOf(
                     TwitchChannelDrop(
@@ -488,6 +692,7 @@ internal object GqlDropsParser {
                         requiredSubs = 0,
                         benefits = benefits,
                         isEventBased = false,
+                        requiredDays = requiredDays,
                     ),
                 )
             }
@@ -499,7 +704,7 @@ internal object GqlDropsParser {
                 gameId = game?.optionalString("id"),
                 gameName = game?.optionalString("displayName", "name"),
                 imageUrl = campaignImage ?: game?.optionalString("boxArtURL", "boxArtUrl"),
-                detailsUrl = null,
+                detailsUrl = externalUrl,
                 startTime = startsAt,
                 endTime = endsAt,
                 includesWatchRequirement = true,
@@ -507,8 +712,10 @@ internal object GqlDropsParser {
                 isSitewide = campaign.optBoolean("isSitewide", false),
                 isRewardCampaign = true,
                 localizedTitle = campaign.optionalString("summary"),
-                earnInstructions = campaign.optionalString("summary"),
+                earnInstructions = instructions,
                 drops = drops,
+                externalUrl = externalUrl,
+                requiredDays = requiredDays,
             )
         }
     }
@@ -638,6 +845,7 @@ internal object GqlDropsParser {
                 TwitchDropBenefit(
                     name = it.optionalString("name"),
                     imageUrl = it.optionalString("imageAssetURL", "imageURL"),
+                    distributionType = it.optionalString("distributionType"),
                 )
             }
 
@@ -648,6 +856,8 @@ internal object GqlDropsParser {
         val dayStarts = dropWindowStarts(objects)
         return objects.mapNotNull { drop ->
             val id = drop.optionalString("id") ?: return@mapNotNull null
+            val requiredSubs = (drop.optionalInt("requiredSubs") ?: 0).coerceAtLeast(0)
+            if (requiredSubs > 0) return@mapNotNull null
             val startTime = drop.optionalString("startAt", "startTime", "startDate")
             TwitchDropCatalogItem(
                 id = id,
@@ -658,8 +868,21 @@ internal object GqlDropsParser {
                 startTime = startTime,
                 endTime = drop.optionalString("endAt", "endTime", "endDate"),
                 dayIndex = dayIndexFor(startTime, dayStarts),
+                requiredSubs = requiredSubs,
+                hasPreconditionsMet = drop.optJSONObject("self")
+                    ?.optBoolean("hasPreconditionsMet", true) ?: true,
+                preconditionDropNames = drop.optJSONArray("preconditionDrops")
+                    .objects()
+                    .mapNotNull { it.optionalString("name") },
             )
         }
+    }
+
+    private fun extractRequiredDays(text: String?): Int? {
+        if (text.isNullOrBlank()) return null
+        val match = "(\d+)\s*(?:consecutive\s*)?days?".toRegex(RegexOption.IGNORE_CASE).find(text)
+            ?: return null
+        return match.groupValues[1].toIntOrNull()?.takeIf { it > 1 }
     }
 
     /** Distinct drop window starts of one campaign, in order. Each start is one campaign day. */

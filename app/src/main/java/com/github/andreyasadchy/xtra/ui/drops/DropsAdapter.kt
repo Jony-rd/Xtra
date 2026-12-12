@@ -34,7 +34,7 @@ import kotlin.time.Instant
 sealed interface DropsRow {
     data class Section(val title: String) : DropsRow
     data class Drop(val value: TwitchDrop) : DropsRow
-    data class Campaign(val value: TwitchDropCampaign) : DropsRow
+    data class Campaign(val value: TwitchDropCampaign, val progressByDropId: Map<String, TwitchDrop> = emptyMap()) : DropsRow
     data class Badge(val value: TwitchGlobalBadge) : DropsRow
 }
 
@@ -45,6 +45,7 @@ class DropsAdapter(
     private val onFindStreamsForDrop: (TwitchDrop) -> Unit,
     private val onTrack: (TwitchDrop) -> Unit,
     private val onImageClick: (String, String?, TwitchDropImageSource) -> Unit,
+    private val onBadgeToggle: (String) -> Unit = {},
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     private val differ = AsyncListDiffer(this, object : DiffUtil.ItemCallback<DropsRow>() {
         override fun areItemsTheSame(oldItem: DropsRow, newItem: DropsRow): Boolean = when {
@@ -66,7 +67,13 @@ class DropsAdapter(
                 sessionOnly = newItem.value.sessionOnly,
             ) == newItem.value -> STATE
             oldItem is DropsRow.Campaign && newItem is DropsRow.Campaign &&
-                oldItem.value.copy(drops = newItem.value.drops) == newItem.value -> STATE
+                oldItem.value.copy(drops = newItem.value.drops) == newItem.value &&
+                oldItem.progressByDropId == newItem.progressByDropId -> STATE
+            oldItem is DropsRow.Badge && newItem is DropsRow.Badge &&
+                oldItem.value.copy(
+                    isOwnedOnTwitch = newItem.value.isOwnedOnTwitch,
+                    isManuallyChecked = newItem.value.isManuallyChecked,
+                ) == newItem.value -> STATE
             else -> null
         }
     })
@@ -208,9 +215,10 @@ class DropsAdapter(
                 onImageClick,
                 bindImages = !stateOnly,
             )
-            is DropsRow.Badge -> (holder as BadgeViewHolder).bind(row.value)
+            is DropsRow.Badge -> (holder as BadgeViewHolder).bind(row.value, onBadgeToggle, bindImage = !stateOnly)
             is DropsRow.Campaign -> (holder as DropViewHolder).bind(
                 row.value,
+                row.progressByDropId,
                 row.value.id in expandedCampaignIds,
                 row.value.id in campaignDetailsLoading,
                 ::toggleCampaign,
@@ -238,14 +246,22 @@ class DropsAdapter(
                 .distinct()
                 .ifEmpty { listOfNotNull(drop.displayRewardName) }
                 .joinToString(", ")
+            val context = binding.root.context
+            val dayText = if ((drop.requiredDays ?: 0) > 1 && drop.dayIndex != null) {
+                context.getString(R.string.drops_day_progress, drop.dayIndex, drop.requiredDays!!)
+            } else {
+                drop.dayLabel
+            }
             val tagText = listOfNotNull(
-                drop.dayLabel,
+                dayText,
                 drop.dropTypeLabel,
-                if (drop.isClaimed) binding.root.context.getString(R.string.drops_claimed) else null,
+                if (!drop.isAccountConnected) context.getString(R.string.drops_account_link_required) else null,
+                if (drop.isClaimed) context.getString(R.string.drops_claimed) else null,
             ).joinToString(" · ")
             binding.subtitle.text = listOfNotNull(
                 tagText.takeIf { it.isNotBlank() },
                 drop.campaignName,
+                drop.gameName?.takeIf { it != drop.campaignName },
             ).joinToString(" · ")
             if (bindImages) {
                 bindRewards(
@@ -265,13 +281,26 @@ class DropsAdapter(
                 drop.progressPercent,
             )
             val endText = if (drop.isClaimed) null else formatDropRemaining(
-                binding.root.context,
+                context,
                 drop.dropEndTime ?: drop.campaignEndTime,
             )
+            val lockText = if (!drop.isClaimed && !drop.hasPreconditionsMet && drop.preconditionDropNames.isNotEmpty()) {
+                context.getString(R.string.drops_precondition_locked, drop.preconditionDropNames.joinToString(", "))
+            } else null
+            val minutesLabel = if (drop.requiredMinutesWatched > 0) {
+                "${drop.displayedCurrentMinutesWatched}/${drop.requiredMinutesWatched} min"
+            } else if (drop.isClaimed) {
+                context.getString(R.string.drops_completed_badge)
+            } else {
+                null
+            }
             binding.progressLabel.text = listOfNotNull(
-                "${drop.displayedCurrentMinutesWatched}/${drop.requiredMinutesWatched} min",
+                minutesLabel,
+                lockText,
                 endText,
             ).joinToString(" · ")
+            binding.progress.isVisible = drop.requiredMinutesWatched > 0
+            binding.progressLabel.isVisible = binding.progressLabel.text.isNotBlank()
             binding.progress.contentDescription = progressText
             binding.claimButton.isVisible = drop.isClaimable
             binding.claimButton.isEnabled = claimingDropId == null
@@ -329,6 +358,7 @@ class DropsAdapter(
 
         fun bind(
             campaign: TwitchDropCampaign,
+            progressByDropId: Map<String, TwitchDrop>,
             expanded: Boolean,
             detailsLoading: Boolean,
             onClick: (String) -> Unit,
@@ -336,20 +366,33 @@ class DropsAdapter(
             onImageClick: (String, String?, TwitchDropImageSource) -> Unit,
             bindImage: Boolean,
         ) {
-            binding.title.text = campaign.name ?: campaign.gameName ?: binding.root.context.getString(R.string.drops)
+            val context = binding.root.context
+            binding.title.text = campaign.name ?: campaign.gameName ?: context.getString(R.string.drops)
             binding.subtitle.text = listOfNotNull(
                 campaign.gameName,
-                if (campaign.drops.isNotEmpty()) {
-                    binding.root.context.getString(R.string.drops_campaign_rewards, campaign.drops.size)
+                if (!campaign.isRewardCampaign && !campaign.isAccountConnected) {
+                    context.getString(R.string.drops_account_link_required)
                 } else null,
-                formatDropRemaining(binding.root.context, campaign.endTime),
+                if (campaign.drops.isNotEmpty()) {
+                    context.getString(R.string.drops_campaign_rewards, campaign.drops.size)
+                } else null,
+                formatDropRemaining(context, campaign.endTime),
             ).joinToString(" · ")
             val rewardsVisible = expanded && !detailsLoading
             val rewards = if (rewardsVisible) {
                 campaign.drops.flatMap { drop ->
-                    val prefix = listOfNotNull(drop.dayLabel, drop.dropTypeLabel).joinToString(" · ")
+                    val inv = progressByDropId[drop.id]
+                    val progressTag = when {
+                        inv?.isClaimed == true -> context.getString(R.string.drops_completed_badge)
+                        inv?.isClaimable == true -> context.getString(R.string.stream_drops_ready)
+                        inv != null && inv.displayedCurrentMinutesWatched > 0 && drop.requiredMinutesWatched > 0 ->
+                            "${inv.displayedCurrentMinutesWatched}/${drop.requiredMinutesWatched}m"
+                        drop.requiredMinutesWatched > 0 -> "${drop.requiredMinutesWatched}m"
+                        else -> null
+                    }
+                    val prefix = listOfNotNull(drop.dayLabel, drop.dropTypeLabel, progressTag).joinToString(" · ")
                     drop.benefits.ifEmpty {
-                        listOf(TwitchDropBenefit(drop.name ?: binding.root.context.getString(R.string.drops), null))
+                        listOf(TwitchDropBenefit(drop.name ?: context.getString(R.string.drops), null))
                     }.map { benefit ->
                         benefit.copy(
                             name = benefit.name?.let { name ->
@@ -366,7 +409,18 @@ class DropsAdapter(
             )
             binding.detailsLoading.isVisible = expanded && detailsLoading
             binding.progress.isVisible = false
-            binding.progressLabel.isVisible = false
+            val expandedDetails = if (rewardsVisible) {
+                listOfNotNull(
+                    if (!campaign.isRewardCampaign && !campaign.isAccountConnected) {
+                        context.getString(R.string.drops_account_link_banner)
+                    } else null,
+                    campaign.earnInstructions?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                        context.getString(R.string.drops_instructions_label, it)
+                    },
+                ).joinToString("\n")
+            } else ""
+            binding.progressLabel.text = expandedDetails
+            binding.progressLabel.isVisible = expandedDetails.isNotBlank()
             binding.claimButton.isVisible = false
             binding.trackedLabel.isVisible = false
             binding.moreButton.isVisible = false
@@ -455,14 +509,17 @@ class DropsAdapter(
         (this - other) + (other - this)
 
     private class BadgeViewHolder(private val binding: ItemGlobalBadgeBinding) : RecyclerView.ViewHolder(binding.root) {
-        fun bind(badge: TwitchGlobalBadge) {
+        fun bind(
+            badge: TwitchGlobalBadge,
+            onBadgeToggle: (String) -> Unit,
+            bindImage: Boolean = true,
+        ) {
             val context = binding.root.context
             binding.title.text = badge.title
             binding.requirement.text = listOfNotNull(
                 when {
                     badge.watchTimeOnly && badge.requiredMinutes > 0 ->
                         context.getString(R.string.badge_requirement_watch, badge.requiredMinutes)
-                    badge.requiredSubs > 0 -> context.getString(R.string.badge_requirement_subs)
                     badge.isCollection -> context.getString(R.string.badge_requirement_collection)
                     else -> null
                 },
@@ -478,12 +535,31 @@ class DropsAdapter(
                 },
                 formatDropRemaining(context, badge.endAt),
             ).joinToString(" · ")
+            binding.card.alpha = if (badge.isGot) 0.72f else 1f
+            binding.gotCheckbox.setOnCheckedChangeListener(null)
+            binding.gotCheckbox.isChecked = badge.isGot
+            binding.gotCheckbox.isEnabled = !badge.isOwnedOnTwitch
+            binding.gotStatus.text = when {
+                badge.isOwnedOnTwitch -> context.getString(R.string.badge_got_twitch)
+                badge.isManuallyChecked -> context.getString(R.string.badge_got_manual)
+                else -> context.getString(R.string.badge_mark_got)
+            }
+            binding.gotCheckbox.setOnClickListener {
+                if (!badge.isOwnedOnTwitch) onBadgeToggle(badge.id)
+            }
+            binding.card.setOnClickListener {
+                if (!badge.isOwnedOnTwitch) onBadgeToggle(badge.id)
+            }
+            binding.card.isClickable = !badge.isOwnedOnTwitch
+            binding.card.isFocusable = !badge.isOwnedOnTwitch
             binding.image.contentDescription = badge.title
-            val image = badge.imageUrl
-            if (image.isNullOrBlank()) {
-                binding.image.setImageResource(R.drawable.ic_drops)
-            } else {
-                binding.image.load(image)
+            if (bindImage) {
+                val image = badge.imageUrl
+                if (image.isNullOrBlank()) {
+                    binding.image.setImageResource(R.drawable.ic_drops)
+                } else {
+                    binding.image.load(image)
+                }
             }
         }
     }

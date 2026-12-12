@@ -2181,7 +2181,7 @@ Tap to search everywhere</string>
     <string name="badge_requirement_days">%1$d days</string>
     <string name="badge_channels_any">Any channel</string>
     <string name="badge_channel_count">%1$d channels</string>
-    <string name="badge_channel">\@%1$s</string>
+    <string name="badge_channel">\u0040%1$s</string>
     <string name="badge_alerts_channel">New badge alerts</string>
     <string name="badge_alert_title">New Twitch badge available</string>
     <string name="badge_alert_single">%1$s is available now</string>
@@ -2632,50 +2632,73 @@ Tap to search everywhere</string>
     <string name="forget_tab_choices">Forget saved choices for this tab</string>
     <string name="all_languages">All languages</string>
     <string name="player_qualities_load_failed">Could not load video qualities.</string>
-    <string name="drops_pill_progress">%1$d/%2$dm · %3$s</string>
-    <string name="drops_pill_claim">Claim!</string>
-    <string name="drops_pill_all_claimed">✓ %1$d/%2$d</string>
-    <string name="drops_pill_wrong_game">Wrong game</string>
-    <string name="drops_all_claimed_title">All Drops earned</string>
-    <string name="drops_all_claimed_subtitle">%1$d/%2$d claimed</string>
-    <string name="drops_wrong_game_title">Switch to %1$s</string>
-    <string name="drops_wrong_game_subtitle">Channel has Drops for %1$s</string>
+    <string name="drops_pill_progress" translatable="false">%1$d/%2$dm · %3$s</string>
+    <string name="drops_pill_claim" translatable="false">Claim!</string>
+    <string name="drops_pill_all_claimed" translatable="false">✓ %1$d/%2$d</string>
+    <string name="drops_pill_wrong_game" translatable="false">Wrong game</string>
+    <string name="drops_all_claimed_title" translatable="false">All Drops earned</string>
+    <string name="drops_all_claimed_subtitle" translatable="false">%1$d/%2$d claimed</string>
+    <string name="drops_wrong_game_title" translatable="false">Switch to %1$s</string>
+    <string name="drops_wrong_game_subtitle" translatable="false">Channel has Drops for %1$s</string>
     <string name="drops_badge_reward_subtitle">Badge drop · Watch %1$d min</string>
-    <string name="drops_action_claim">Claim</string>
-    <string name="drops_action_focus">Use</string>
-    <string name="drops_action_details">Details</string>
-    <string name="drops_credit_target_you">Crediting @%1$s</string>
-    <string name="drops_credit_target_other">Not credited here · @%1$s is credited</string>
-    <string name="drops_credit_target_checking">Counting here · waiting for Twitch</string>
-    <string name="drops_status_counting">Earning Drops · next check in %1$s</string>
-    <string name="drops_status_views_only">Views only · next check in %1$s (tap Use for Drops)</string>
-    <string name="drops_status_buffering">Buffering (still counting) · next %1$s</string>
-    <string name="drops_status_starting">Starting · first check in %1$s</string>
-    <string name="drops_status_sync_delayed">Checking every 60s · waiting for Twitch</string>
-    <string name="drops_status_paused_rewind">Paused · Live rewind</string>
-    <string name="drops_status_paused_user">Paused · Stream paused</string>
-    <string name="drops_status_paused_cap">Paused · %1$s active</string>
-    <string name="drops_status_paused_cap_other">other streams</string>
-    <string name="drops_status_offline">Stream offline</string>
-    <string name="drops_status_no_auth">Sign in required for Drops</string>
-    <string name="drops_status_ping_failed">Connection error · retrying in %1$s</string>
-    <string name="drops_status_missing_stream">Resolving stream…</string>
-    <string name="drops_meta_ws_ok">Live sync ✓</string>
-    <string name="drops_meta_ws_wait">Auto sync</string>
-    <string name="drops_meta_eta_mins">~%1$dm left</string>
-    <string name="drops_meta_tier">Drop %1$d/%2$d</string>
-    <string name="drops_meta_ends">Ends %1$s</string>
-    <string name="drops_flag_audio">Audio</string>
-    <string name="drops_flag_bg">BG</string>
-    <string name="drops_flag_muted">Muted</string>
-    <string name="drops_credit_target_off">Views only (★ OFF)</string>
-    <string name="drops_multiview_peers_all">%1$d/%1$d views OK · Drops: ★%2$s</string>
-    <string name="drops_multiview_peers_partial">%1$d/%2$d views (%3$s) · Drops: ★%4$s</string>
-    <string name="drops_multiview_peers_strict">1/%1$d max speed · Drops: ★%2$s</string>
-    <string name="drops_multiview_peers_no_focus">%1$d/%2$d views (%3$s) · ★ OFF</string>
-    <string name="drops_multiview_peers_strict_no_focus">1/%1$d max speed · ★ OFF</string>
-    <string name="drops_ago_now">just now</string>
-    <string name="drops_ago_seconds">%1$ds ago</string>
-    <string name="drops_countdown_seconds">%1$ds</string>
-    <string name="drops_focus_switched">Drops set to @%1$s</string>
+    <string name="drops_action_claim" translatable="false">Claim</string>
+    <string name="drops_action_focus" translatable="false">Use</string>
+    <string name="drops_action_details" translatable="false">Details</string>
+    <string name="drops_credit_target_you" translatable="false">Crediting @%1$s</string>
+    <string name="drops_credit_target_other" translatable="false">Not credited here · @%1$s is credited</string>
+    <string name="drops_credit_target_checking" translatable="false">Counting here · waiting for Twitch</string>
+    <string name="drops_status_counting" translatable="false">Earning Drops · next check in %1$s</string>
+    <string name="drops_status_views_only" translatable="false">Views only · next check in %1$s (tap Use for Drops)</string>
+    <string name="drops_status_buffering" translatable="false">Buffering (still counting) · next %1$s</string>
+    <string name="drops_status_starting" translatable="false">Starting · first check in %1$s</string>
+    <string name="drops_status_sync_delayed" translatable="false">Checking every 60s · waiting for Twitch</string>
+    <string name="drops_status_paused_rewind" translatable="false">Paused · Live rewind</string>
+    <string name="drops_status_paused_user" translatable="false">Paused · Stream paused</string>
+    <string name="drops_status_paused_cap" translatable="false">Paused · %1$s active</string>
+    <string name="drops_status_paused_cap_other" translatable="false">other streams</string>
+    <string name="drops_status_offline" translatable="false">Stream offline</string>
+    <string name="drops_status_no_auth" translatable="false">Sign in required for Drops</string>
+    <string name="drops_status_ping_failed" translatable="false">Connection error · retrying in %1$s</string>
+    <string name="drops_status_missing_stream" translatable="false">Resolving stream…</string>
+    <string name="drops_meta_ws_ok" translatable="false">Live sync ✓</string>
+    <string name="drops_meta_ws_wait" translatable="false">Auto sync</string>
+    <string name="drops_meta_eta_mins" translatable="false">~%1$dm left</string>
+    <string name="drops_meta_tier" translatable="false">Drop %1$d/%2$d</string>
+    <string name="drops_meta_ends" translatable="false">Ends %1$s</string>
+    <string name="drops_flag_audio" translatable="false">Audio</string>
+    <string name="drops_flag_bg" translatable="false">BG</string>
+    <string name="drops_flag_muted" translatable="false">Muted</string>
+    <string name="drops_credit_target_off" translatable="false">Views only (★ OFF)</string>
+    <string name="drops_multiview_peers_all" translatable="false">%1$d/%1$d views OK · Drops: ★%2$s</string>
+    <string name="drops_multiview_peers_partial" translatable="false">%1$d/%2$d views (%3$s) · Drops: ★%4$s</string>
+    <string name="drops_multiview_peers_strict" translatable="false">1/%1$d max speed · Drops: ★%2$s</string>
+    <string name="drops_multiview_peers_no_focus" translatable="false">%1$d/%2$d views (%3$s) · ★ OFF</string>
+    <string name="drops_multiview_peers_strict_no_focus" translatable="false">1/%1$d max speed · ★ OFF</string>
+    <string name="drops_ago_now" translatable="false">just now</string>
+    <string name="drops_ago_seconds" translatable="false">%1$ds ago</string>
+    <string name="drops_countdown_seconds" translatable="false">%1$ds</string>
+    <string name="drops_focus_switched" translatable="false">Drops set to @%1$s</string>
+    <string name="drops_claimed_section" translatable="false">Claimed &amp; earned</string>
+    <string name="drops_account_link_banner" translatable="false">Game account not linked — link your account on Twitch to receive rewards.</string>
+    <string name="drops_account_link_action" translatable="false">Link account</string>
+    <string name="drops_account_link_required" translatable="false">Account not linked</string>
+    <string name="drops_instructions_label" translatable="false">How to earn: %1$s</string>
+    <string name="drops_precondition_locked" translatable="false">Requires %1$s first</string>
+    <string name="drops_window_active_now" translatable="false">Active now</string>
+    <string name="drops_window_unlocks_in" translatable="false">Unlocks in %1$s</string>
+    <string name="drops_window_ended" translatable="false">Ended</string>
+    <string name="drops_completed_badge" translatable="false">Completed ✓</string>
+    <string name="drops_badge_daily_rule" translatable="false">Daily badge · Watch %1$dm/day · %2$d days</string>
+    <string name="drops_badge_daily_progress" translatable="false">Daily · %1$d/%2$dm today · %3$d days</string>
+    <string name="drops_day_progress" translatable="false">Day %1$d/%2$d</string>
+    <string name="drops_status_account_unlinked" translatable="false">Link game account on Twitch · %1$s</string>
+    <string name="drops_status_precondition_locked" translatable="false">Locked · earn previous Drop first</string>
+    <string name="drops_status_daily_badge" translatable="false">Daily badge (%1$d days) · %2$dm/day</string>
+    <string name="drops_badges_summary_earned" translatable="false">%1$d/%2$d earned · data from drops.sunkwi.com</string>
+    <string name="badge_got_twitch" translatable="false">Got ✓ (Twitch)</string>
+    <string name="badge_got_manual" translatable="false">Got ✓</string>
+    <string name="badge_mark_got" translatable="false">Got?</string>
+    <string name="multiview_refresh_live" translatable="false">Refresh live</string>
+    <string name="multiview_refreshing_live" translatable="false">Refreshing live streams…</string>
+    <string name="multiview_chat_health_content_desc" translatable="false">Stream buffer and latency, tap to seek live</string>
 </resources>

@@ -36,6 +36,9 @@ internal const val CHAT_IDENTITY_CAMPAIGNS_QUERY = """
         endsAt
         status
         summary
+        instructions
+        externalURL
+        aboutURL
         isSitewide
         game {
           id

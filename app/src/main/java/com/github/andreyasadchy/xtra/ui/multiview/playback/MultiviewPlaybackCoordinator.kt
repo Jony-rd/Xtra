@@ -112,6 +112,25 @@ class MultiviewPlaybackCoordinator(
     private val applicationContext = context.applicationContext
     private var scope = newCoordinatorScope()
     private var lastStoppedRealtimeMs: Long? = null
+    private var needsFreshReopenRefresh = false
+
+    fun markReopenRefreshRequired() {
+        needsFreshReopenRefresh = true
+    }
+
+    internal fun currentLiveOffsetMs(player: Player): Long? {
+        val timeline = player.currentTimeline
+        val window = if (!timeline.isEmpty && player.currentMediaItemIndex in 0 until timeline.windowCount) {
+            runCatching { timeline.getWindow(player.currentMediaItemIndex, healthWindow) }.getOrNull()
+        } else {
+            null
+        }
+        return if (window != null && window.windowStartTimeMs != androidx.media3.common.C.TIME_UNSET) {
+            (window.currentUnixTimeMs - window.windowStartTimeMs - player.currentPosition).coerceAtLeast(0L)
+        } else {
+            player.currentLiveOffset.takeIf { it != androidx.media3.common.C.TIME_UNSET && it >= 0L }
+        }
+    }
 
     private fun newCoordinatorScope(): CoroutineScope =
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -267,38 +286,58 @@ class MultiviewPlaybackCoordinator(
         }
     }
 
-    fun seekToLive(identity: String) {
+    fun seekToLive(identity: String, forceReload: Boolean = false) {
         val slot = slots[identity] ?: return
         val player = slot.player
+        slot.seekVerifyJob?.cancel()
+        slot.seekVerifyJob = null
+        slot.liveCatchUpTracker.reset()
+        slot.bufferHealthTrend.reset()
+        val liveOffsetMs = currentLiveOffsetMs(player) ?: 0L
+        val needsReload = forceReload ||
+            !slot.hasMediaSource ||
+            slot.status in listOf(
+                MultiviewSlotStatus.OFFLINE,
+                MultiviewSlotStatus.PLAYBACK_UNAVAILABLE,
+                MultiviewSlotStatus.RECONNECTING,
+            ) ||
+            player.playbackState == Player.STATE_IDLE ||
+            player.playbackState == Player.STATE_ENDED ||
+            liveOffsetMs >= 12_000L
+
+        if (needsReload) {
+            slot.catchUpReloadAttemptedForSource = true
+            slot.reloadRequired = true
+            start(slot, force = true)
+            return
+        }
+
         if (player.isCurrentMediaItemLive || player.isCurrentMediaItemDynamic) {
             val now = SystemClock.elapsedRealtime()
             slot.lastIntentionalSeekRealtimeMs = now
-            val liveOffsetMs = player.currentLiveOffset
-                .takeIf { it != androidx.media3.common.C.TIME_UNSET && it >= 0L }
-            slot.liveCatchUpTracker.recordSeek(liveOffsetMs, now)
+            val offset = currentLiveOffsetMs(player)
+            slot.liveCatchUpTracker.recordSeek(offset, now)
             player.playWhenReady = true
             player.seekToDefaultPosition()
             if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) {
                 player.prepare()
             }
+            slot.seekVerifyJob = ensureScope().launch {
+                delay(2_500L)
+                if (!isActive || slots[slot.identity] !== slot) return@launch
+                val postSeekOffset = currentLiveOffsetMs(slot.player) ?: 0L
+                if (postSeekOffset >= 12_000L && !slot.catchUpReloadAttemptedForSource) {
+                    slot.catchUpReloadAttemptedForSource = true
+                    slot.reloadRequired = true
+                    start(slot, force = true)
+                }
+            }
         }
     }
 
-    fun seekAllToLive() {
-        val now = SystemClock.elapsedRealtime()
-        slots.values.forEach { slot ->
-            val player = slot.player
-            if (player.isCurrentMediaItemLive || player.isCurrentMediaItemDynamic) {
-                slot.lastIntentionalSeekRealtimeMs = now
-                val liveOffsetMs = player.currentLiveOffset
-                    .takeIf { it != androidx.media3.common.C.TIME_UNSET && it >= 0L }
-                slot.liveCatchUpTracker.recordSeek(liveOffsetMs, now)
-                player.playWhenReady = true
-                player.seekToDefaultPosition()
-                if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) {
-                    player.prepare()
-                }
-            }
+    fun seekAllToLive(forceReload: Boolean = false) {
+        slots.keys.forEach { identity ->
+            seekToLive(identity, forceReload = forceReload)
         }
     }
 
@@ -408,6 +447,8 @@ class MultiviewPlaybackCoordinator(
         ensureNetworkCallback()
         ensureScope()
         foreground = true
+        val isReopen = needsFreshReopenRefresh
+        needsFreshReopenRefresh = false
         val wasPlayingInBackground = backgroundPlayback
         backgroundPlayback = false
         val stoppedAt = lastStoppedRealtimeMs
@@ -418,7 +459,7 @@ class MultiviewPlaybackCoordinator(
         slots.values.forEach { slot ->
             ensureWatchCreditStarted(slot)
             ensurePeriodicMetadataRefresh(slot)
-            refreshSlotMetadata(slot, force = staleAfterIdle)
+            refreshSlotMetadata(slot, force = staleAfterIdle || isReopen)
             restoreBackgroundVideo(slot)
             slot.attachedView?.let { attach(slot.identity, it) }
             val stuckLoading = slot.status == MultiviewSlotStatus.LOADING && slot.loadJob?.isActive != true
@@ -429,10 +470,14 @@ class MultiviewPlaybackCoordinator(
             val currentConfig = effectiveConfiguration(slot)
             val staleConfig = slot.configurationFingerprint != null &&
                 slot.configurationFingerprint != currentConfig.fingerprint
+            val liveOffset = currentLiveOffsetMs(slot.player) ?: 0L
+            val severeLag = liveOffset >= 12_000L
             val staleStream = staleAfterIdle &&
                 (!wasSlotPlayingInBackground || slot.player.playbackState != Player.STATE_READY)
+            val shouldReload = isReopen || staleStream || stuckLoading || missingSource || staleConfig ||
+                (!wasSlotPlayingInBackground && (slot.status != MultiviewSlotStatus.LIVE || severeLag))
             when {
-                staleStream || stuckLoading || missingSource || staleConfig -> {
+                shouldReload -> {
                     slot.reloadRequired = true
                     start(slot, force = true)
                 }
@@ -443,7 +488,9 @@ class MultiviewPlaybackCoordinator(
                 else -> {
                     slot.player.playWhenReady = shouldPlayWhenReady(slot)
                     updateViewingStats(slot)
-                    if (slot.player.playbackState == Player.STATE_BUFFERING ||
+                    if (liveOffset >= 6_000L && slot.player.playbackState == Player.STATE_READY) {
+                        seekToLive(slot.identity)
+                    } else if (slot.player.playbackState == Player.STATE_BUFFERING ||
                         slot.status == MultiviewSlotStatus.BUFFERING ||
                         slot.status == MultiviewSlotStatus.LOADING
                     ) {
@@ -731,27 +778,36 @@ class MultiviewPlaybackCoordinator(
             slot.livePriorityCatchUpJob = ensureScope().launch {
                 while (isActive) {
                     delay(5_000L)
-                    val liveOffsetMs = player.currentLiveOffset
+                    val liveOffsetMs = currentLiveOffsetMs(player)
                     val now = SystemClock.elapsedRealtime()
                     if (player.isPlaying &&
                         player.playbackState == Player.STATE_READY &&
                         player.totalBufferedDuration > 0L &&
                         player.isCurrentMediaItemDynamic &&
+                        liveOffsetMs != null &&
                         liveOffsetMs >= 0L &&
-                        liveOffsetMs != androidx.media3.common.C.TIME_UNSET &&
                         applicationContext.prefs().getString(
                             C.PLAYER_VAFT_PLAYBACK_PRIORITY,
                             C.VAFT_PRIORITY_LIVE,
                         ) == C.VAFT_PRIORITY_LIVE &&
-                        player.isCommandAvailable(Player.COMMAND_SEEK_TO_DEFAULT_POSITION) &&
-                        slot.liveCatchUpTracker.requestSeek(
+                        player.isCommandAvailable(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
+                    ) {
+                        val seekAllowed = slot.liveCatchUpTracker.requestSeek(
                             liveOffsetMs = liveOffsetMs,
                             targetOffsetMs = liveController.currentPolicy().targetOffsetMs,
                             realtimeMs = now,
                         )
-                    ) {
-                        slot.lastIntentionalSeekRealtimeMs = now
-                        player.seekToDefaultPosition()
+                        if (seekAllowed) {
+                            slot.lastIntentionalSeekRealtimeMs = now
+                            player.seekToDefaultPosition()
+                        } else if (slot.liveCatchUpTracker.isSuppressed() &&
+                            liveOffsetMs >= 20_000L &&
+                            !slot.catchUpReloadAttemptedForSource
+                        ) {
+                            slot.catchUpReloadAttemptedForSource = true
+                            slot.reloadRequired = true
+                            start(slot, force = true)
+                        }
                     }
                 }
             }
@@ -985,6 +1041,9 @@ class MultiviewPlaybackCoordinator(
         slot.bufferingWatchdogJob = null
         slot.target = null
         slot.effectiveQualityLabel = null
+        slot.seekVerifyJob?.cancel()
+        slot.seekVerifyJob = null
+        slot.catchUpReloadAttemptedForSource = false
         slot.bufferHealthTrend.reset()
         slot.liveCatchUpTracker.reset()
         slot.recoveringBehindLiveWindow = false
@@ -2384,6 +2443,8 @@ class MultiviewPlaybackCoordinator(
         var stableRecoveryJob: Job? = null
         var livePriorityCatchUpJob: Job? = null
         val liveCatchUpTracker = LivePriorityCatchUpTracker()
+        var catchUpReloadAttemptedForSource: Boolean = false
+        var seekVerifyJob: Job? = null
         var lastIntentionalSeekRealtimeMs: Long = Long.MIN_VALUE
         var vaftAvoidanceJob: Job? = null
         var primaryRestoreJob: Job? = null
@@ -2484,6 +2545,8 @@ class MultiviewPlaybackCoordinator(
         )
 
         fun release() {
+            seekVerifyJob?.cancel()
+            seekVerifyJob = null
             loadJob?.cancel()
             retryJob?.cancel()
             stableRecoveryJob?.cancel()
@@ -2525,7 +2588,7 @@ class MultiviewPlaybackCoordinator(
         private const val SEEK_REBUFFER_GRACE_MS = 3_000L
         private const val WATCHDOG_BUFFERING_TIMEOUT_MS = LivePlaybackStallRecoveryState.DEFAULT_STALL_TIMEOUT_MS
         private const val PLAYLIST_LOAD_TIMEOUT_MS = 10_000L
-        private const val STALE_PLAYLIST_IDLE_MS = 5 * 60_000L
+        private const val STALE_PLAYLIST_IDLE_MS = 30_000L
         private const val LIVE_STATUS_CHECK_TIMEOUT_MS = 4_000L
         private const val METADATA_REFRESH_INTERVAL_MS = 3 * 60_000L
         private const val METADATA_MISSING_RETRY_INTERVAL_MS = 30_000L

@@ -41,7 +41,7 @@ data class DropsClaimResult(val success: Boolean)
 
 class DropsViewModel(
     private val repository: DropsPageRepository,
-    private val badgeRepository: BadgeLibraryRepository,
+    private val badgeRepository: BadgeLibraryRepository? = null,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(DropsPageUiState())
     val uiState: StateFlow<DropsPageUiState> = _uiState.asStateFlow()
@@ -52,6 +52,7 @@ class DropsViewModel(
     init {
         viewModelScope.launch {
             repository.inventory.collectLatest { inventory ->
+                badgeRepository?.reapplyOwnershipState(inventory.completedRewardCampaignIds)
                 _uiState.value = _uiState.value.copy(
                     inventory = inventory,
                     error = inventory.error ?: repository.dashboardError.value,
@@ -67,9 +68,11 @@ class DropsViewModel(
                 )
             }
         }
-        viewModelScope.launch {
-            badgeRepository.state.collectLatest { badges ->
-                _uiState.update { it.copy(badges = badges) }
+        badgeRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.state.collectLatest { badges ->
+                    _uiState.update { it.copy(badges = badges) }
+                }
             }
         }
         viewModelScope.launch {
@@ -142,9 +145,14 @@ class DropsViewModel(
     }
 
     fun refreshBadges(force: Boolean = true) {
+        val repo = badgeRepository ?: return
         viewModelScope.launch {
-            badgeRepository.refresh(force = force)
+            repo.refresh(force = force)
         }
+    }
+
+    fun toggleBadgeChecked(badgeId: String) {
+        badgeRepository?.toggleManualChecked(badgeId)
     }
 
     fun autoClaimReadyDrops() {
@@ -238,7 +246,7 @@ class DropsViewModel(
     companion object {
         fun factory(
             repository: DropsPageRepository,
-            badgeRepository: BadgeLibraryRepository,
+            badgeRepository: BadgeLibraryRepository? = null,
         ) = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -259,6 +267,10 @@ internal fun mergeCampaignDetails(
     // The dashboard is the fresh source of campaign lifecycle state. Details are optional
     // enrichment and must not make an active campaign remain permanently Upcoming.
     isUpcoming = dashboard.isUpcoming,
+    isAccountConnected = details.isAccountConnected && dashboard.isAccountConnected,
+    accountLinkUrl = details.accountLinkUrl ?: dashboard.accountLinkUrl,
+    earnInstructions = details.earnInstructions ?: dashboard.earnInstructions,
+    isRewardCampaign = details.isRewardCampaign || dashboard.isRewardCampaign,
     drops = details.drops.map { detailDrop ->
         val dashboardDrop = dashboard.drops.firstOrNull { it.id == detailDrop.id }
         detailDrop.copy(
@@ -266,6 +278,11 @@ internal fun mergeCampaignDetails(
             requiredMinutesWatched = detailDrop.requiredMinutesWatched.takeIf { it > 0 }
                 ?: dashboardDrop?.requiredMinutesWatched.orZero(),
             benefits = detailDrop.benefits.ifEmpty { dashboardDrop?.benefits.orEmpty() },
+            startTime = detailDrop.startTime ?: dashboardDrop?.startTime,
+            endTime = detailDrop.endTime ?: dashboardDrop?.endTime,
+            dayIndex = detailDrop.dayIndex ?: dashboardDrop?.dayIndex,
+            hasPreconditionsMet = detailDrop.hasPreconditionsMet && (dashboardDrop?.hasPreconditionsMet != false),
+            preconditionDropNames = detailDrop.preconditionDropNames.ifEmpty { dashboardDrop?.preconditionDropNames.orEmpty() },
         )
     } + dashboard.drops.filterNot { dashboardDrop ->
         details.drops.any { it.id == dashboardDrop.id }

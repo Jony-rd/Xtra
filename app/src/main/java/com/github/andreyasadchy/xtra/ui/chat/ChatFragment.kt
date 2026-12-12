@@ -3510,7 +3510,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
             gameId = viewModel.currentLivePlaybackGameId(channelId, channelLogin),
             dropsAvailable = true,
         )
-        StreamDropsBottomSheet.show(this, stream)
+        StreamDropsBottomSheet.show(this, stream, viewModel.dropsUiState.value.drops)
     }
 
     private fun startDropTicker() {
@@ -3584,21 +3584,52 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 getString(R.string.drops_tap_to_claim),
             ).joinToString(" · ")
             drop != null -> {
+                val multiDayCount = drop.requiredDays?.takeIf { it > 1 }
+                val dayProgress = if (multiDayCount != null && drop.dayIndex != null) {
+                    getString(R.string.drops_day_progress, drop.dayIndex, multiDayCount)
+                } else {
+                    drop.dayLabel
+                }
                 val base = if (drop.isRewardCampaign &&
                     drop.displayedCurrentMinutesWatched == 0 &&
                     !drop.isClaimed &&
                     !drop.isClaimable
                 ) {
-                    getString(R.string.drops_badge_reward_subtitle, drop.requiredMinutesWatched)
+                    if (multiDayCount != null) {
+                        getString(R.string.drops_badge_daily_rule, drop.requiredMinutesWatched, multiDayCount)
+                    } else {
+                        getString(R.string.drops_badge_reward_subtitle, drop.requiredMinutesWatched)
+                    }
                 } else {
-                    "${drop.displayedCurrentMinutesWatched}/${drop.requiredMinutesWatched}m (${drop.progressPercent}%)"
+                    val mins = "${drop.displayedCurrentMinutesWatched}/${drop.requiredMinutesWatched}m (${drop.progressPercent}%)"
+                    if (multiDayCount != null) {
+                        getString(
+                            R.string.drops_badge_daily_progress,
+                            drop.displayedCurrentMinutesWatched,
+                            drop.requiredMinutesWatched,
+                            multiDayCount,
+                        )
+                    } else {
+                        mins
+                    }
                 }
+                val typeTag = drop.dropTypeLabel
                 val tiered = if (state.tierTotal > 1) {
                     "$base · ${getString(R.string.drops_meta_tier, state.tierIndex, state.tierTotal)}"
                 } else {
                     base
                 }
-                listOfNotNull(drop.infoLabel.takeIf { it.isNotBlank() }, tiered).joinToString(" · ")
+                val linkTag = if (!drop.isAccountConnected) {
+                    getString(R.string.drops_account_link_required)
+                } else {
+                    null
+                }
+                listOfNotNull(
+                    linkTag,
+                    dayProgress,
+                    typeTag,
+                    tiered,
+                ).distinct().joinToString(" · ")
             }
             allClaimed -> getString(R.string.drops_all_claimed_subtitle, state.claimedWatchDrops, state.totalWatchDrops)
             wrongGame -> getString(R.string.drops_wrong_game_subtitle, state.categoryMismatchGameName.orEmpty())
@@ -3754,11 +3785,26 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         val dotColor: Int
         val pillRateSymbol: String
         val proofMessage: String
+        val isUnstartedBadgeReward = drop != null &&
+            drop.isRewardCampaign &&
+            drop.displayedCurrentMinutesWatched == 0 &&
+            !drop.isClaimed &&
+            !drop.isClaimable
         when {
             drop?.isClaimable == true -> {
                 dotColor = 0xFFC084FC.toInt()
-                pillRateSymbol = "!"
+                pillRateSymbol = "✓"
                 proofMessage = getString(R.string.drops_tap_to_claim)
+            }
+            drop != null && !drop.isAccountConnected -> {
+                dotColor = 0xFFF87171.toInt()
+                pillRateSymbol = "!"
+                proofMessage = getString(R.string.drops_status_account_unlinked, nextText)
+            }
+            drop != null && !drop.hasPreconditionsMet -> {
+                dotColor = 0xFF94A3B8.toInt()
+                pillRateSymbol = "⏸"
+                proofMessage = getString(R.string.drops_status_precondition_locked)
             }
             drop == null && state.allChannelDropsClaimed -> {
                 dotColor = 0xFF4ADE80.toInt()
@@ -3766,47 +3812,61 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 proofMessage = getString(R.string.drops_all_claimed_subtitle, state.claimedWatchDrops, state.totalWatchDrops)
             }
             drop == null && !state.categoryMismatchGameName.isNullOrBlank() -> {
-                dotColor = 0xFFFBBF24.toInt()
-                pillRateSymbol = "!"
+                dotColor = 0xFF94A3B8.toInt()
+                pillRateSymbol = "OFF"
                 proofMessage = getString(R.string.drops_wrong_game_subtitle, state.categoryMismatchGameName.orEmpty())
             }
-            status == null || status.mode == WatchCreditStatusMode.STARTING -> {
-                dotColor = 0xFFFBBF24.toInt()
-                pillRateSymbol = "~"
-                proofMessage = getString(R.string.drops_status_starting, nextText)
-            }
-            status.mode == WatchCreditStatusMode.PING_FAILED -> {
+            status?.mode == WatchCreditStatusMode.PING_FAILED -> {
                 dotColor = 0xFFF87171.toInt()
                 pillRateSymbol = "!"
                 proofMessage = getString(R.string.drops_status_ping_failed, nextText)
             }
-            status.mode == WatchCreditStatusMode.OFFLINE -> {
+            status?.mode == WatchCreditStatusMode.OFFLINE -> {
                 dotColor = 0xFFF87171.toInt()
                 pillRateSymbol = "OFF"
                 proofMessage = getString(R.string.drops_status_offline)
             }
-            status.mode == WatchCreditStatusMode.NO_AUTH -> {
+            status?.mode == WatchCreditStatusMode.NO_AUTH -> {
                 dotColor = 0xFFF87171.toInt()
                 pillRateSymbol = "!"
                 proofMessage = getString(R.string.drops_status_no_auth)
             }
-            status.mode == WatchCreditStatusMode.PAUSED_REWIND -> {
+            status?.mode == WatchCreditStatusMode.PAUSED_REWIND -> {
                 dotColor = 0xFF94A3B8.toInt()
                 pillRateSymbol = "⏸"
                 proofMessage = getString(R.string.drops_status_paused_rewind)
             }
-            status.mode == WatchCreditStatusMode.PAUSED_USER -> {
+            status?.mode == WatchCreditStatusMode.PAUSED_USER -> {
                 dotColor = 0xFF94A3B8.toInt()
                 pillRateSymbol = "⏸"
                 proofMessage = getString(R.string.drops_status_paused_user)
             }
-            status.mode == WatchCreditStatusMode.PAUSED_CAP -> {
+            status?.mode == WatchCreditStatusMode.PAUSED_CAP -> {
                 dotColor = 0xFF94A3B8.toInt()
                 pillRateSymbol = "⏸"
                 val pingingName = mvSummary?.dropsFocusChannelLogin
                     ?: mvSummary?.activePingingChannelLogins
                     ?: getString(R.string.drops_status_paused_cap_other)
                 proofMessage = getString(R.string.drops_status_paused_cap, pingingName)
+            }
+            isMultiviewNonFocus -> {
+                dotColor = 0xFF94A3B8.toInt()
+                pillRateSymbol = "1x"
+                proofMessage = getString(R.string.drops_status_views_only, nextText)
+            }
+            isUnstartedBadgeReward && (drop?.requiredDays ?: 0) > 1 -> {
+                dotColor = 0xFF60A5FA.toInt()
+                pillRateSymbol = "${drop?.requiredDays}d"
+                proofMessage = getString(
+                    R.string.drops_status_daily_badge,
+                    drop?.requiredDays ?: 1,
+                    drop?.requiredMinutesWatched ?: 0,
+                )
+            }
+            status == null || status.mode == WatchCreditStatusMode.STARTING -> {
+                dotColor = 0xFFFBBF24.toInt()
+                pillRateSymbol = "~"
+                proofMessage = getString(R.string.drops_status_starting, nextText)
             }
             status.mode == WatchCreditStatusMode.MISSING_STREAM_ID -> {
                 dotColor = 0xFFFBBF24.toInt()
@@ -3817,11 +3877,6 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 dotColor = 0xFFFBBF24.toInt()
                 pillRateSymbol = "1x"
                 proofMessage = getString(R.string.drops_status_buffering, nextText)
-            }
-            isMultiviewNonFocus -> {
-                dotColor = 0xFFFBBF24.toInt()
-                pillRateSymbol = "1x"
-                proofMessage = getString(R.string.drops_status_views_only, nextText)
             }
             syncDelayed -> {
                 dotColor = 0xFFFBBF24.toInt()
@@ -3859,7 +3914,10 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
 
         val progressBarTint = when {
             drop?.isClaimable == true || state.allChannelDropsClaimed -> 0xFF4ADE80.toInt()
-            dotColor == 0xFFF87171.toInt() || dotColor == 0xFFFBBF24.toInt() -> 0xFFFBBF24.toInt()
+            dotColor == 0xFFF87171.toInt() -> 0xFFF87171.toInt()
+            dotColor == 0xFFFBBF24.toInt() -> 0xFFFBBF24.toInt()
+            dotColor == 0xFF60A5FA.toInt() -> 0xFF60A5FA.toInt()
+            dotColor == 0xFF94A3B8.toInt() -> 0xFF64748B.toInt()
             else -> 0xFF9146FF.toInt()
         }
         dropProgressView?.progressTintList = ColorStateList.valueOf(progressBarTint)
@@ -3877,8 +3935,10 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                     add(getString(R.string.drops_ends_in, endText))
                 }
             }
-            formatDropCampaignEndShort(state.activeCampaignEndTime)?.let { endText ->
-                add(getString(R.string.drops_meta_ends, endText))
+            if (state.activeCampaignEndTime != drop?.dropEndTime) {
+                formatDropCampaignEndShort(state.activeCampaignEndTime)?.let { endText ->
+                    add(getString(R.string.drops_meta_ends, endText))
+                }
             }
             if (status?.isAudioOnly == true) add(getString(R.string.drops_flag_audio))
             if (status?.isBackground == true) add(getString(R.string.drops_flag_bg))

@@ -2,6 +2,8 @@ package com.github.andreyasadchy.xtra.ui.drops
 
 import android.app.Dialog
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
@@ -16,6 +18,7 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil3.load
@@ -30,9 +33,10 @@ import com.github.andreyasadchy.xtra.model.ui.TwitchChannelDrop
 import com.github.andreyasadchy.xtra.model.ui.TwitchChannelDropCampaign
 import com.github.andreyasadchy.xtra.model.ui.TwitchDrop
 import com.github.andreyasadchy.xtra.model.ui.TwitchDropImageSource
+import com.github.andreyasadchy.xtra.model.ui.clampMinutesWatched
 import com.github.andreyasadchy.xtra.model.ui.isUsefulRewardName
+import com.github.andreyasadchy.xtra.repository.DropsInventoryState
 import com.github.andreyasadchy.xtra.ui.search.SearchPagerFragment
-import androidx.navigation.fragment.findNavController
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import kotlinx.coroutines.CancellationException
@@ -41,7 +45,26 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlin.time.Instant
+
+@Serializable
+private data class LiveDropProgressSnapshot(
+    val id: String,
+    val currentMinutesWatched: Int,
+    val requiredMinutesWatched: Int,
+    val isClaimed: Boolean,
+    val isRewardCampaign: Boolean = false,
+    val requiredDays: Int? = null,
+    val earnedDays: Int? = null,
+    val isAccountConnected: Boolean = true,
+    val accountLinkUrl: String? = null,
+    val hasPreconditionsMet: Boolean = true,
+    val preconditionDropNames: List<String> = emptyList(),
+    val earnInstructions: String? = null,
+)
 
 class StreamDropsBottomSheet : BottomSheetDialogFragment() {
     private var _binding: DialogStreamDropsBinding? = null
@@ -49,7 +72,8 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
     private lateinit var stream: Stream
     private lateinit var adapter: StreamDropsAdapter
     private var catalog: List<TwitchChannelDropCampaign>? = null
-    private var inventory: List<TwitchDrop> = emptyList()
+    private var inventoryState: DropsInventoryState = DropsInventoryState()
+    private var liveSnapshots: Map<String, LiveDropProgressSnapshot> = emptyMap()
     private var loading = true
     private var claimingId: String? = null
 
@@ -59,6 +83,12 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         stream = requireArguments().parcelable<Stream>(ARG_STREAM) ?: Stream()
+        liveSnapshots = arguments?.getString(ARG_LIVE_PROGRESS_JSON)
+            ?.let { raw ->
+                runCatching { sheetJson.decodeFromString<List<LiveDropProgressSnapshot>>(raw) }.getOrNull()
+            }
+            ?.associateBy { it.id }
+            .orEmpty()
     }
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
@@ -103,13 +133,14 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
             render()
             viewLifecycleOwner.lifecycleScope.launch { load() }
         }
+        inventoryState = repository.inventory.value
         render()
 
         viewLifecycleOwner.lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
                     repository.inventory.collectLatest { state ->
-                        inventory = state.drops
+                        inventoryState = state
                         render()
                     }
                 }
@@ -137,7 +168,7 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
                 val catalogRequest = async {
                     loadWithTimeout { repository.refreshStreamDropsSheetCatalog(channelId, stream.gameId) }
                 }
-                inventoryRequest.await()?.let { inventory = it.drops }
+                inventoryRequest.await()?.let { inventoryState = it }
                 catalog = catalogRequest.await()
             }
         } catch (error: CancellationException) {
@@ -160,6 +191,7 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
         if (_binding == null) return
         binding.loading.isVisible = loading
         if (loading) {
+            binding.accountLinkCard.isVisible = false
             binding.dropSummaryCard.isVisible = false
             binding.empty.isVisible = false
             binding.retryButton.isVisible = false
@@ -169,8 +201,9 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
             return
         }
 
-        val campaigns = catalog
-        if (campaigns == null) {
+        val rawCampaigns = catalog
+        if (rawCampaigns == null) {
+            binding.accountLinkCard.isVisible = false
             binding.dropSummaryCard.isVisible = false
             binding.dropsList.isVisible = false
             binding.empty.isVisible = true
@@ -183,7 +216,13 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
             )
             return
         }
+
+        val campaigns = rawCampaigns.mapNotNull { campaign ->
+            val watchDrops = campaign.drops.filter { !it.isSubscriptionDrop }
+            if (watchDrops.isEmpty()) null else campaign.copy(drops = watchDrops)
+        }
         if (campaigns.isEmpty()) {
+            binding.accountLinkCard.isVisible = false
             binding.dropSummaryCard.isVisible = false
             binding.dropsList.isVisible = false
             binding.empty.isVisible = true
@@ -194,12 +233,31 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
             return
         }
 
+        val mergedInventoryById = buildMergedInventory(campaigns)
+        val unlinkedCampaign = campaigns.firstOrNull { !it.isRewardCampaign && !it.isAccountConnected }
+            ?: campaigns.firstOrNull { campaign ->
+                !campaign.isRewardCampaign && campaign.drops.any { drop ->
+                    mergedInventoryById[drop.id]?.isAccountConnected == false
+                }
+            }
+        binding.accountLinkCard.isVisible = unlinkedCampaign != null
+        if (unlinkedCampaign != null) {
+            val linkUrl = unlinkedCampaign.accountLinkUrl
+                ?: unlinkedCampaign.drops.firstNotNullOfOrNull { mergedInventoryById[it.id]?.accountLinkUrl }
+                ?: TWITCH_DROPS_CAMPAIGNS_URL
+            binding.accountLinkButton.setOnClickListener {
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(linkUrl)))
+                }
+            }
+        }
+
         binding.dropSummaryCard.isVisible = true
         binding.empty.isVisible = false
         binding.dropsList.isVisible = true
         val inProgress = campaigns.sumOf { campaign ->
             campaign.drops.count { drop ->
-                inventory.firstOrNull { it.id == drop.id }?.let { accountDrop ->
+                mergedInventoryById[drop.id]?.let { accountDrop ->
                     !accountDrop.isClaimed &&
                         (accountDrop.displayedCurrentMinutesWatched > 0 || accountDrop.isClaimable)
                 } == true
@@ -207,7 +265,7 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
         }
         val ready = campaigns.sumOf { campaign ->
             campaign.drops.count { drop ->
-                inventory.firstOrNull { it.id == drop.id }?.isClaimable == true
+                mergedInventoryById[drop.id]?.isClaimable == true
             }
         }
         binding.summary.text = if (ready > 0) {
@@ -224,7 +282,8 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
                 inProgress,
             )
         }
-        campaigns.firstOrNull()?.imageUrl?.takeIf(String::isNotBlank)?.let { image ->
+        val heroCampaign = campaigns.firstOrNull { !it.isRewardCampaign } ?: campaigns.firstOrNull()
+        heroCampaign?.imageUrl?.takeIf(String::isNotBlank)?.let { image ->
             binding.heroImage.loadDropImage(image, TwitchDropImageSource.ORIGINAL)
             binding.heroImage.isClickable = true
             binding.heroImage.isFocusable = true
@@ -247,7 +306,82 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
         )
         binding.filterButton.isVisible = campaigns.isNotEmpty()
         binding.viewDropsButton.isVisible = campaigns.isNotEmpty()
-        adapter.submitList(campaigns, inventory, claimingId)
+        adapter.submitList(campaigns, mergedInventoryById, claimingId)
+    }
+
+    private fun buildMergedInventory(
+        campaigns: List<TwitchChannelDropCampaign>,
+    ): Map<String, TwitchDrop> {
+        val result = inventoryState.drops.associateBy { it.id }.toMutableMap()
+        val completedRewardDrops = inventoryState.completedRewardDrops
+        val completedCampaignIds = inventoryState.completedRewardCampaignIds
+
+        for (campaign in campaigns) {
+            for (catalogDrop in campaign.drops) {
+                val inv = result[catalogDrop.id]
+                val live = liveSnapshots[catalogDrop.id]
+                val completedReward = completedRewardDrops[catalogDrop.id]
+                    ?: completedRewardDrops[campaign.id]
+                val rewardDone = completedReward != null ||
+                    (campaign.isRewardCampaign && (campaign.id in completedCampaignIds || catalogDrop.id in completedCampaignIds))
+                val requiredMinutes = catalogDrop.requiredMinutesWatched.takeIf { it > 0 }
+                    ?: inv?.requiredMinutesWatched
+                    ?: live?.requiredMinutesWatched
+                    ?: 0
+                val isClaimed = (inv?.isClaimed == true) || (live?.isClaimed == true) || rewardDone
+                val watched = if (isClaimed && requiredMinutes > 0) {
+                    requiredMinutes
+                } else {
+                    clampMinutesWatched(
+                        maxOf(
+                            inv?.currentMinutesWatched ?: 0,
+                            live?.currentMinutesWatched ?: 0,
+                        ),
+                        requiredMinutes,
+                    )
+                }
+                val base = inv ?: completedReward
+                if (base != null || live != null || rewardDone) {
+                    val benefit = catalogDrop.benefits.firstOrNull() ?: base?.benefits?.firstOrNull()
+                    result[catalogDrop.id] = TwitchDrop(
+                        id = catalogDrop.id,
+                        campaignId = campaign.id,
+                        campaignName = base?.campaignName ?: campaign.name ?: campaign.localizedTitle,
+                        gameName = base?.gameName ?: campaign.gameName,
+                        name = catalogDrop.name ?: base?.name,
+                        rewardName = benefit?.name ?: base?.rewardName,
+                        imageUrl = benefit?.imageUrl ?: base?.imageUrl ?: campaign.imageUrl,
+                        dropInstanceId = if (isClaimed) null else base?.dropInstanceId,
+                        sessionOnly = base == null,
+                        currentMinutesWatched = watched,
+                        requiredMinutesWatched = requiredMinutes,
+                        isClaimed = isClaimed,
+                        benefits = catalogDrop.benefits.ifEmpty { base?.benefits.orEmpty() },
+                        campaignStartTime = campaign.startTime ?: base?.campaignStartTime,
+                        campaignEndTime = campaign.endTime ?: base?.campaignEndTime,
+                        imageSource = base?.imageSource ?: TwitchDropImageSource.ORIGINAL,
+                        isRewardCampaign = campaign.isRewardCampaign || (live?.isRewardCampaign == true),
+                        dropStartTime = catalogDrop.startTime ?: base?.dropStartTime,
+                        dropEndTime = catalogDrop.endTime ?: base?.dropEndTime,
+                        dayIndex = catalogDrop.dayIndex ?: base?.dayIndex,
+                        requiredSubs = catalogDrop.requiredSubs,
+                        isAccountConnected = (base?.isAccountConnected ?: campaign.isAccountConnected) &&
+                            (live?.isAccountConnected != false),
+                        accountLinkUrl = base?.accountLinkUrl ?: live?.accountLinkUrl ?: campaign.accountLinkUrl,
+                        hasPreconditionsMet = (base?.hasPreconditionsMet ?: catalogDrop.hasPreconditionsMet) &&
+                            (live?.hasPreconditionsMet != false),
+                        preconditionDropNames = base?.preconditionDropNames?.takeIf { it.isNotEmpty() }
+                            ?: live?.preconditionDropNames?.takeIf { it.isNotEmpty() }
+                            ?: catalogDrop.preconditionDropNames,
+                        earnInstructions = base?.earnInstructions ?: live?.earnInstructions ?: campaign.earnInstructions,
+                        requiredDays = catalogDrop.requiredDays ?: campaign.requiredDays ?: base?.requiredDays ?: live?.requiredDays,
+                        earnedDays = base?.earnedDays ?: live?.earnedDays,
+                        awardedAt = base?.awardedAt,
+                    )
+                }
+            }
+        }
+        return result
     }
 
     private fun claimDrop(drop: TwitchDrop) {
@@ -263,7 +397,7 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
                 false
             }
             claimingId = null
-            inventory = repository.inventory.value.drops
+            inventoryState = repository.inventory.value
             render()
             if (!success && isAdded) {
                 Toast.makeText(requireContext(), R.string.drops_claim_failed, Toast.LENGTH_SHORT).show()
@@ -326,16 +460,47 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
 
     companion object {
         private const val ARG_STREAM = "stream"
+        private const val ARG_LIVE_PROGRESS_JSON = "live_progress_json"
         private const val TAG = "streamDrops"
+        private const val TWITCH_DROPS_CAMPAIGNS_URL = "https://www.twitch.tv/drops/campaigns"
+        private val sheetJson = Json { ignoreUnknownKeys = true }
 
-        fun show(fragment: Fragment, stream: Stream) {
+        fun show(
+            fragment: Fragment,
+            stream: Stream,
+            liveProgress: List<TwitchDrop> = emptyList(),
+        ) {
             if (!fragment.isAdded || fragment.childFragmentManager.isStateSaved) return
             if (fragment.childFragmentManager.findFragmentByTag(TAG) != null) return
-            newInstance(stream).show(fragment.childFragmentManager, TAG)
+            newInstance(stream, liveProgress).show(fragment.childFragmentManager, TAG)
         }
 
-        private fun newInstance(stream: Stream) = StreamDropsBottomSheet().apply {
-            arguments = Bundle().apply { putParcelable(ARG_STREAM, stream) }
+        private fun newInstance(
+            stream: Stream,
+            liveProgress: List<TwitchDrop>,
+        ) = StreamDropsBottomSheet().apply {
+            arguments = Bundle().apply {
+                putParcelable(ARG_STREAM, stream)
+                if (liveProgress.isNotEmpty()) {
+                    val snapshots = liveProgress.map { drop ->
+                        LiveDropProgressSnapshot(
+                            id = drop.id,
+                            currentMinutesWatched = drop.currentMinutesWatched,
+                            requiredMinutesWatched = drop.requiredMinutesWatched,
+                            isClaimed = drop.isClaimed,
+                            isRewardCampaign = drop.isRewardCampaign,
+                            requiredDays = drop.requiredDays,
+                            earnedDays = drop.earnedDays,
+                            isAccountConnected = drop.isAccountConnected,
+                            accountLinkUrl = drop.accountLinkUrl,
+                            hasPreconditionsMet = drop.hasPreconditionsMet,
+                            preconditionDropNames = drop.preconditionDropNames,
+                            earnInstructions = drop.earnInstructions,
+                        )
+                    }
+                    putString(ARG_LIVE_PROGRESS_JSON, sheetJson.encodeToString(snapshots))
+                }
+            }
         }
     }
 }
@@ -365,30 +530,35 @@ private class StreamDropsAdapter(
 
     fun submitList(
         campaigns: List<TwitchChannelDropCampaign>,
-        inventory: List<TwitchDrop>,
+        inventoryById: Map<String, TwitchDrop>,
         claimingId: String? = null,
     ) {
         this.claimingId = claimingId
-        val inventoryById = inventory.associateBy { it.id }
         rows = campaigns
-            .sortedBy { campaignPriority(it, inventoryById) }
+            .sortedWith(
+                compareBy<TwitchChannelDropCampaign> { campaignPriority(it, inventoryById) }
+                    .thenBy { if (it.isRewardCampaign) 1 else 0 },
+            )
             .flatMap { campaign ->
                 val days = campaign.drops.mapNotNull { it.dayIndex }.distinct().sorted()
                 val claimedDays = campaign.drops.mapNotNull { drop ->
                     val day = drop.dayIndex ?: return@mapNotNull null
                     if (inventoryById[drop.id]?.isClaimed == true) day else null
                 }.toSet()
+                val totalDays = maxOf(days.size, campaign.requiredDays ?: 0)
                 listOf(
                     StreamDropsRow.Campaign(
                         value = campaign,
                         completedDays = claimedDays.size,
-                        totalDays = days.size,
+                        totalDays = totalDays,
                     ),
                 ) + campaign.drops
                     .sortedWith(
-                        compareBy<TwitchChannelDrop> { it.dayIndex ?: Int.MAX_VALUE }
-                            .thenBy { inventoryById[it.id]?.isClaimed == true }
-                            .thenBy { it.requiredMinutesWatched },
+                        compareBy<TwitchChannelDrop> { if (inventoryById[it.id]?.isClaimable == true) 0 else 1 }
+                            .thenBy { if (inventoryById[it.id]?.isClaimed == true) 1 else 0 }
+                            .thenBy { it.dayIndex ?: Int.MAX_VALUE }
+                            .thenBy { it.requiredMinutesWatched }
+                            .thenBy { it.name.orEmpty() },
                     )
                     .map { drop ->
                         StreamDropsRow.Drop(
@@ -403,7 +573,7 @@ private class StreamDropsAdapter(
         notifyDataSetChanged()
     }
 
-    /** Ready first, then counting, then unstarted, claimed campaigns last. */
+    /** Ready first, then counting, then channel unstarted, then reward badges, claimed last. */
     private fun campaignPriority(
         campaign: TwitchChannelDropCampaign,
         inventoryById: Map<String, TwitchDrop>,
@@ -414,9 +584,9 @@ private class StreamDropsAdapter(
         return when {
             states.any { it.isClaimable } -> 0
             states.any { !it.isClaimed && it.displayedCurrentMinutesWatched > 0 } -> 1
-            // No inventory row yet means not started, not finished.
-            allClaimed -> 3
-            else -> 2
+            allClaimed -> 4
+            !campaign.isRewardCampaign -> 2
+            else -> 3
         }
     }
 
@@ -445,18 +615,28 @@ private class StreamDropsAdapter(
     private class CampaignViewHolder(private val view: TextView) : RecyclerView.ViewHolder(view) {
         fun bind(row: StreamDropsRow.Campaign) {
             val campaign = row.value
-            view.text = listOfNotNull(
+            val context = view.context
+            val header = listOfNotNull(
                 campaign.name ?: campaign.localizedTitle,
                 campaign.gameName,
                 if (row.totalDays > 1) {
-                    view.context.getString(
+                    context.getString(
                         R.string.stream_drops_days_complete,
                         row.completedDays,
                         row.totalDays,
                     )
                 } else null,
-                campaign.endTime?.formatCampaignEnd(view.context),
+                if (!campaign.isRewardCampaign && !campaign.isAccountConnected) {
+                    context.getString(R.string.drops_account_link_required)
+                } else null,
+                campaign.endTime?.formatCampaignEnd(context),
             ).joinToString(" · ")
+            val instructions = campaign.earnInstructions
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { context.getString(R.string.drops_instructions_label, it) }
+            view.text = listOfNotNull(header, instructions).joinToString("
+")
         }
     }
 
@@ -480,9 +660,53 @@ private class StreamDropsAdapter(
                 .filterNot { it == binding.title.text }
                 .joinToString(", ")
             binding.reward.isVisible = binding.reward.text.isNotBlank()
+
+            val isClaimed = accountDrop?.isClaimed == true
+            val isClaimable = accountDrop?.isClaimable == true
+            val nowMs = System.currentTimeMillis()
+            val startMs = drop.startTime?.let(Instant::parseOrNull)?.toEpochMilliseconds()
+            val endMs = drop.endTime?.let(Instant::parseOrNull)?.toEpochMilliseconds()
+            val isFuture = startMs != null && startMs > nowMs
+            val isEnded = endMs != null && endMs <= nowMs
+
+            val windowText = when {
+                isClaimed -> context.getString(R.string.drops_completed_badge)
+                isClaimable -> context.getString(R.string.stream_drops_ready)
+                isEnded -> context.getString(R.string.drops_window_ended)
+                isFuture -> formatDurationShort(startMs!! - nowMs)?.let {
+                    context.getString(R.string.drops_window_unlocks_in, it)
+                }
+                startMs != null || endMs != null -> context.getString(R.string.drops_window_active_now)
+                else -> null
+            }
+            binding.windowBadge.text = windowText.orEmpty()
+            binding.windowBadge.isVisible = !windowText.isNullOrBlank()
+
+            val preconditionsMet = accountDrop?.hasPreconditionsMet ?: drop.hasPreconditionsMet
+            val preconditionNames = accountDrop?.preconditionDropNames?.takeIf { it.isNotEmpty() }
+                ?: drop.preconditionDropNames
+            val preconditionText = if (!preconditionsMet && !isClaimed) {
+                if (preconditionNames.isNotEmpty()) {
+                    context.getString(R.string.drops_precondition_locked, preconditionNames.joinToString(", "))
+                } else {
+                    context.getString(R.string.drops_status_precondition_locked)
+                }
+            } else null
+            binding.preconditionText.text = preconditionText.orEmpty()
+            binding.preconditionText.isVisible = !preconditionText.isNullOrBlank()
+
             val showDayStrip = row.days.size > 1
-            binding.requirement.text = requirementText(context, drop, showDay = !showDayStrip)
-            binding.dayStrip.isVisible = showDayStrip
+            binding.requirement.text = requirementText(context, row, showDay = !showDayStrip)
+            val dailyRule = (drop.requiredDays ?: row.campaign.requiredDays ?: accountDrop?.requiredDays)
+                ?.takeIf { it > 1 && !showDayStrip }
+                ?.let { daysCount ->
+                    context.getString(
+                        R.string.drops_badge_daily_rule,
+                        drop.requiredMinutesWatched.coerceAtLeast(accountDrop?.requiredMinutesWatched ?: 0),
+                        daysCount,
+                    )
+                }
+            binding.dayStrip.isVisible = showDayStrip || dailyRule != null
             if (showDayStrip) {
                 binding.dayStrip.text = row.days.joinToString("   ") { day ->
                     val mark = when {
@@ -493,14 +717,15 @@ private class StreamDropsAdapter(
                     "Day $day $mark"
                 }
                 binding.dayStrip.contentDescription = binding.dayStrip.text
+            } else if (dailyRule != null) {
+                binding.dayStrip.text = dailyRule
+                binding.dayStrip.contentDescription = dailyRule
             }
 
             val requiredMinutes = drop.requiredMinutesWatched.takeIf { it > 0 }
                 ?: accountDrop?.requiredMinutesWatched
                 ?: 0
             val hasWatchRequirement = requiredMinutes > 0
-            val isClaimed = accountDrop?.isClaimed == true
-            val isClaimable = accountDrop?.isClaimable == true
             val watched = accountDrop?.displayedCurrentMinutesWatched ?: 0
 
             // Always show the bar, even at zero. A hidden bar looks like missing info.
@@ -520,6 +745,7 @@ private class StreamDropsAdapter(
                 isClaimed && drop.dayIndex != null -> context.getString(R.string.stream_drops_day_complete)
                 isClaimed -> context.getString(R.string.drops_claimed)
                 isClaimable -> context.getString(R.string.stream_drops_ready)
+                isFuture -> windowText.orEmpty()
                 hasWatchRequirement && watched >= requiredMinutes ->
                     context.getString(R.string.stream_drops_watching)
                 hasWatchRequirement && watched > 0 -> context.getString(
@@ -593,22 +819,35 @@ private class StreamDropsAdapter(
 
         private fun requirementText(
             context: Context,
-            drop: TwitchChannelDrop,
+            row: StreamDropsRow.Drop,
             showDay: Boolean,
-        ): String = buildList {
-            drop.dropTypeLabel?.let { add(it) }
-            if (showDay) drop.dayLabel?.let { add(it) }
-            if (drop.requiredSubs > 0) {
-                add(context.resources.getQuantityString(R.plurals.stream_drops_sub_requirement, drop.requiredSubs, drop.requiredSubs))
-            }
-            if (isEmpty() && drop.isEventBased) add(context.getString(R.string.stream_drops_event_requirement))
-            formatDropRemaining(context, drop.endTime)?.let { add(it) }
-        }.joinToString(" · ")
+        ): String {
+            val drop = row.value
+            val typeLabel = drop.resolvedTypeLabel(row.campaign)
+            return buildList {
+                typeLabel?.let { add(it) }
+                if (showDay) drop.dayLabel?.let { add(it) }
+                if (isEmpty() && drop.isEventBased) add(context.getString(R.string.stream_drops_event_requirement))
+                formatDropRemaining(context, drop.endTime)?.let { add(it) }
+            }.joinToString(" · ")
+        }
     }
 
     private companion object {
         const val CAMPAIGN = 0
         const val DROP = 1
+    }
+}
+
+private fun formatDurationShort(diffMs: Long): String? {
+    if (diffMs <= 0L) return null
+    val totalMinutes = (diffMs / 60_000L).coerceAtLeast(1L)
+    val hours = totalMinutes / 60L
+    val days = hours / 24L
+    return when {
+        days >= 1L -> "${days}d ${hours % 24L}h"
+        hours >= 1L -> "${hours}h ${totalMinutes % 60L}m"
+        else -> "${totalMinutes}m"
     }
 }
 

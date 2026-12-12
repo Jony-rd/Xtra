@@ -85,7 +85,8 @@ class DropsFragment : Fragment(), Scrollable {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        selectedTab = restoreDropsTab(savedInstanceState?.getInt(SELECTED_TAB))
+        val argTab = arguments?.getInt(MainActivity.EXTRA_DROPS_TAB, -1)?.takeIf { it >= 0 }
+        selectedTab = restoreDropsTab(argTab ?: savedInstanceState?.getInt(SELECTED_TAB))
         dropsQuery = savedInstanceState?.getString(SEARCH_QUERY).orEmpty()
         requestedCampaignId = arguments?.getString(FOCUS_CAMPAIGN_ID)?.takeIf(String::isNotBlank)
     }
@@ -200,7 +201,6 @@ class DropsFragment : Fragment(), Scrollable {
         }
         binding.tabs.addTab(binding.tabs.newTab().setText(R.string.drops_inventory_tab))
         binding.tabs.addTab(binding.tabs.newTab().setText(R.string.drops_all_campaigns_tab))
-        binding.tabs.addTab(binding.tabs.newTab().setText(R.string.drops_social_badge_tab))
         binding.tabs.addTab(binding.tabs.newTab().setText(R.string.drops_badges_tab))
         binding.searchView.setQuery(dropsQuery, false)
         binding.searchView.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
@@ -228,6 +228,7 @@ class DropsFragment : Fragment(), Scrollable {
             onFindStreamsForDrop = ::findStreamsForDrop,
             onTrack = dropsLiveUpdateManager::toggle,
             onImageClick = ::showDropImage,
+            onBadgeToggle = viewModel::toggleBadgeChecked,
         )
         binding.recyclerView.layoutManager = LinearLayoutManager(requireContext())
         binding.recyclerView.adapter = adapter
@@ -257,7 +258,6 @@ class DropsFragment : Fragment(), Scrollable {
         binding.tabs.getTabAt(selectedTab)?.select()
         binding.retryButton.setOnClickListener {
             when (selectedTab) {
-                TAB_SOCIAL_BADGE -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TWITCH_DROPS_URL)))
                 TAB_BADGES -> viewModel.refreshBadges()
                 else -> viewModel.refresh()
             }
@@ -355,12 +355,14 @@ class DropsFragment : Fragment(), Scrollable {
         }
     }
 
-    fun focusNotification(campaignId: String?, dropId: String?) {
+    fun focusNotification(campaignId: String?, dropId: String?, tabIndex: Int? = null) {
         requestedCampaignId = campaignId?.takeIf(String::isNotBlank) ?: dropId?.takeIf(String::isNotBlank)
         campaignNavigationHandled = false
-        if (requestedCampaignId != null) {
-            selectedTab = TAB_ALL_CAMPAIGNS
-            binding.tabs.getTabAt(TAB_ALL_CAMPAIGNS)?.select()
+        val targetTab = tabIndex?.let(::restoreDropsTab) ?: if (requestedCampaignId != null) TAB_ALL_CAMPAIGNS else null
+        if (targetTab != null) {
+            selectedTab = targetTab
+            if (targetTab == TAB_BADGES) viewModel.refreshBadges(force = false)
+            binding.tabs.getTabAt(targetTab)?.select()
             render(viewModel.uiState.value)
         }
     }
@@ -381,14 +383,18 @@ class DropsFragment : Fragment(), Scrollable {
         }
         val drops = mergeDropsWithDashboard(safeInventory, state.campaigns)
         val allRows = when (selectedTab) {
-            TAB_ALL_CAMPAIGNS -> campaignRows(state)
-            TAB_SOCIAL_BADGE -> emptyList()
+            TAB_ALL_CAMPAIGNS -> campaignRows(state, drops)
             TAB_BADGES -> badgeRows(state)
-            else -> inventoryRows(drops)
+            else -> inventoryRows(drops, state.inventory)
         }
         val rows = filterRows(allRows, dropsQuery)
         if (badgeTab) {
-            binding.summary.text = getString(R.string.drops_badges_summary, state.badges.badges.size)
+            val earnedBadges = state.badges.badges.count { it.isGot }
+            binding.summary.text = getString(
+                R.string.drops_badges_summary_earned,
+                earnedBadges,
+                state.badges.badges.size,
+            )
         } else if (state.inventory.authenticated) {
             binding.summary.text = getString(
                 R.string.drops_summary,
@@ -410,17 +416,15 @@ class DropsFragment : Fragment(), Scrollable {
             else -> !state.inventory.loaded && state.inventory.refreshing
         }
         binding.loading.isVisible = loading
-        val socialBadge = selectedTab == TAB_SOCIAL_BADGE
         val relevantError = when (selectedTab) {
             TAB_ALL_CAMPAIGNS -> state.dashboardError
-            TAB_SOCIAL_BADGE -> null
             TAB_BADGES -> state.badges.error
             else -> state.inventory.error
         }
-        binding.retryButton.isVisible = socialBadge || (!loading &&
+        binding.retryButton.isVisible = !loading &&
             rows.isEmpty() &&
-            relevantError != null)
-        binding.retryButton.setText(if (socialBadge) R.string.account_open_twitch else R.string.retry)
+            relevantError != null
+        binding.retryButton.setText(R.string.retry)
         binding.emptyText.isVisible = !loading &&
             rows.isEmpty() &&
             relevantError == null
@@ -429,11 +433,10 @@ class DropsFragment : Fragment(), Scrollable {
                 badgeTab && dropsQuery.isNotBlank() -> getString(R.string.drops_search_no_matches)
                 badgeTab -> getString(R.string.drops_badges_empty)
                 !state.inventory.authenticated -> getString(R.string.drops_sign_in_required)
-                selectedTab == TAB_SOCIAL_BADGE -> getString(R.string.drops_social_badge_unavailable)
                 dropsQuery.isNotBlank() -> getString(R.string.drops_search_no_matches)
                 else -> getString(R.string.drops_no_rewards)
             }
-        } else if (binding.retryButton.isVisible && !socialBadge) {
+        } else if (binding.retryButton.isVisible) {
             binding.emptyText.isVisible = true
             binding.emptyText.text = getString(R.string.drops_load_failed)
         }
@@ -495,32 +498,52 @@ class DropsFragment : Fragment(), Scrollable {
             .show(childFragmentManager, DropImageDialog.TAG)
     }
 
-    private fun inventoryRows(drops: List<TwitchDrop>): List<DropsRow> = buildList {
-        drops.filter(TwitchDrop::isClaimable).takeIf { it.isNotEmpty() }?.let {
+    private fun inventoryRows(
+        drops: List<TwitchDrop>,
+        inventoryState: com.github.andreyasadchy.xtra.repository.DropsInventoryState,
+    ): List<DropsRow> = buildList {
+        val visibleDrops = drops.filterNot(TwitchDrop::isSubscriptionDrop)
+        visibleDrops.filter(TwitchDrop::isClaimable).takeIf { it.isNotEmpty() }?.let {
             add(DropsRow.Section(getString(R.string.drops_ready_section).uppercase()))
             it.forEach { drop -> add(DropsRow.Drop(drop)) }
         }
-        drops.filter { !it.isClaimed && !it.isClaimable }.takeIf { it.isNotEmpty() }?.let {
+        visibleDrops.filter { !it.isClaimed && !it.isClaimable }.takeIf { it.isNotEmpty() }?.let {
             add(DropsRow.Section(getString(R.string.drops_in_progress_section).uppercase()))
+            it.forEach { drop -> add(DropsRow.Drop(drop)) }
+        }
+        val claimedAndEarned = (visibleDrops.filter { it.isClaimed } +
+            inventoryState.gameEventDrops.filterNot(TwitchDrop::isSubscriptionDrop) +
+            inventoryState.completedRewardDrops.values.filterNot(TwitchDrop::isSubscriptionDrop))
+            .distinctBy { it.id }
+            .sortedByDescending { it.awardedAt ?: it.campaignEndTime.orEmpty() }
+        claimedAndEarned.takeIf { it.isNotEmpty() }?.let {
+            add(DropsRow.Section(getString(R.string.drops_claimed_section).uppercase()))
             it.forEach { drop -> add(DropsRow.Drop(drop)) }
         }
     }
 
     private fun badgeRows(state: DropsPageUiState): List<DropsRow> = buildList {
-        state.badges.badges.takeIf { it.isNotEmpty() }?.let { badges ->
-            add(DropsRow.Section(getString(R.string.drops_badges_section).uppercase()))
-            badges.forEach { badge -> add(DropsRow.Badge(badge)) }
-        }
+        state.badges.badges
+            .sortedBy { if (it.isGot) 1 else 0 }
+            .takeIf { it.isNotEmpty() }
+            ?.let { badges ->
+                add(DropsRow.Section(getString(R.string.drops_badges_section).uppercase()))
+                badges.forEach { badge -> add(DropsRow.Badge(badge)) }
+            }
     }
 
-    private fun campaignRows(state: DropsPageUiState): List<DropsRow> = buildList {
+    private fun campaignRows(
+        state: DropsPageUiState,
+        inventoryDrops: List<TwitchDrop>,
+    ): List<DropsRow> = buildList {
+        val progressByDropId = inventoryDrops.associateBy { it.id }
         state.campaigns.filterNot { it.isUpcoming }.takeIf { it.isNotEmpty() }?.let {
             add(DropsRow.Section(getString(R.string.drops_active_campaigns).uppercase()))
-            it.forEach { campaign -> add(DropsRow.Campaign(campaign)) }
+            it.forEach { campaign -> add(DropsRow.Campaign(campaign, progressByDropId)) }
         }
         state.campaigns.filter { it.isUpcoming }.takeIf { it.isNotEmpty() }?.let {
             add(DropsRow.Section(getString(R.string.drops_upcoming).uppercase()))
-            it.forEach { campaign -> add(DropsRow.Campaign(campaign)) }
+            it.forEach { campaign -> add(DropsRow.Campaign(campaign, progressByDropId)) }
         }
     }
 
@@ -654,8 +677,7 @@ class DropsFragment : Fragment(), Scrollable {
     companion object {
         const val TAB_INVENTORY = 0
         const val TAB_ALL_CAMPAIGNS = 1
-        const val TAB_SOCIAL_BADGE = 2
-        const val TAB_BADGES = 3
+        const val TAB_BADGES = 2
         const val SELECTED_TAB = "selected_drops_tab"
         const val SEARCH_QUERY = "drops_search_query"
         const val TWITCH_DROPS_URL = "https://www.twitch.tv/drops"

@@ -172,6 +172,7 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_DROPS_CAMPAIGN_ID = "drops_campaign_id"
         const val EXTRA_DROPS_ID = "drops_id"
         const val EXTRA_DROPS_GAME_NAME = "drops_game_name"
+        const val EXTRA_DROPS_TAB = "drops_tab"
         const val EXTRA_OPEN_UPDATE_DETAILS = "com.github.andreyasadchy.xtra.OPEN_UPDATE_DETAILS"
         const val EXTRA_START_PLAYBACK = "android.intent.extra.START_PLAYBACK"
 
@@ -1373,6 +1374,8 @@ class MainActivity : AppCompatActivity() {
             INTENT_OPEN_DROPS -> {
                 val campaignId = intent.getStringExtra(EXTRA_DROPS_CAMPAIGN_ID)
                 val dropId = intent.getStringExtra(EXTRA_DROPS_ID)
+                val tabIndex = intent.getIntExtra(EXTRA_DROPS_TAB, -1).takeIf { it >= 0 }
+                intent.removeExtra(EXTRA_DROPS_TAB)
                 intent.action = null
                 if (navController.currentDestination?.id != R.id.dropsFragment) {
                     // Drops is a bottom tab. Route notification intents through the same tab
@@ -1384,7 +1387,7 @@ class MainActivity : AppCompatActivity() {
                 binding.root.post {
                     val drops = (supportFragmentManager.findFragmentById(R.id.navHostFragment) as? NavHostFragment)
                         ?.childFragmentManager?.primaryNavigationFragment
-                    (drops as? com.github.andreyasadchy.xtra.ui.drops.DropsFragment)?.focusNotification(campaignId, dropId)
+                    (drops as? com.github.andreyasadchy.xtra.ui.drops.DropsFragment)?.focusNotification(campaignId, dropId, tabIndex)
                 }
             }
             INTENT_FIND_DROPS_STREAMS -> {
