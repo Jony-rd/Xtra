@@ -36,14 +36,10 @@ class DropDayProgressView @JvmOverloads constructor(
         )
         fillPaint.color = MaterialColors.getColor(
             context,
-            com.google.android.material.R.attr.colorPrimary,
+            androidx.appcompat.R.attr.colorPrimary,
             Color.MAGENTA,
         )
-        dotOnFill = MaterialColors.getColor(
-            context,
-            com.google.android.material.R.attr.colorOnPrimary,
-            Color.WHITE,
-        )
+        dotOnFill = Color.WHITE
         dotOnTrack = MaterialColors.getColor(
             context,
             com.google.android.material.R.attr.colorOnSurfaceVariant,
