@@ -635,8 +635,7 @@ private class StreamDropsAdapter(
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { context.getString(R.string.drops_instructions_label, it) }
-            view.text = listOfNotNull(header, instructions).joinToString("
-")
+            view.text = listOfNotNull(header, instructions).joinToString("\n\n")
         }
     }
 

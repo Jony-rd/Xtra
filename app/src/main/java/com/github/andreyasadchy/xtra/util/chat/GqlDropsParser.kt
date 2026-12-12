@@ -880,7 +880,7 @@ internal object GqlDropsParser {
 
     private fun extractRequiredDays(text: String?): Int? {
         if (text.isNullOrBlank()) return null
-        val match = "(\d+)\s*(?:consecutive\s*)?days?".toRegex(RegexOption.IGNORE_CASE).find(text)
+        val match = """(\d+)\s*(?:consecutive\s*)?days?""".toRegex(RegexOption.IGNORE_CASE).find(text)
             ?: return null
         return match.groupValues[1].toIntOrNull()?.takeIf { it > 1 }
     }
