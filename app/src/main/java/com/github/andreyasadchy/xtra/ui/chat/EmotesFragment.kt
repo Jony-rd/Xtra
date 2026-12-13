@@ -737,7 +737,7 @@ class EmotesFragment : Fragment() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        (binding.emotesRecyclerView.layoutManager as? GridAutofitLayoutManager)?.updateWidth()
+        (_binding?.emotesRecyclerView?.layoutManager as? GridAutofitLayoutManager)?.updateWidth()
     }
 
     override fun onDestroyView() {

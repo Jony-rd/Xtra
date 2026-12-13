@@ -812,9 +812,10 @@ class ChannelPagerFragment : BaseNetworkFragment(), Scrollable, FragmentHost {
     }
 
     private fun updateCompactHero() {
+        val currentBinding = _binding ?: return
         val compact = isCompactLandscape()
         val density = resources.displayMetrics.density
-        with(binding) {
+        with(currentBinding) {
             bannerImage.isVisible = !compact
             bannerImage.updateLayoutParams { height = ((if (compact) 0 else if (resources.configuration.screenWidthDp < 360) 72 else 88) * density).toInt() }
             userImage.updateLayoutParams<ViewGroup.MarginLayoutParams> {
@@ -834,8 +835,9 @@ class ChannelPagerFragment : BaseNetworkFragment(), Scrollable, FragmentHost {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        val currentBinding = _binding ?: return
         updateCompactHero()
-        binding.appBar.setExpanded(!isCompactLandscape(), false)
+        currentBinding.appBar.setExpanded(!isCompactLandscape(), false)
     }
 
     override fun scrollToTop() {

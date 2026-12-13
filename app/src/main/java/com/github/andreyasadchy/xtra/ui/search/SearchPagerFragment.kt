@@ -641,7 +641,8 @@ class SearchPagerFragment : BaseNetworkFragment(), FragmentHost {
         // MainActivity handles rotation itself; floating dialogs retain their old
         // window constraints unless rebuilt for the new configuration.
         dismissLookupForRecreation()
-        binding.root.post {
+        val currentBinding = _binding ?: return
+        currentBinding.root.post {
             if (_binding == null || !isResumed || lookupDialog != null) return@post
             val state = viewModel.userLookup.value
             if (state == UserLookupState.Idle) {

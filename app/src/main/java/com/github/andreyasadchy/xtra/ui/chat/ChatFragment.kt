@@ -2329,7 +2329,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
 
     fun disconnect() {
         if (useChatV2) {
-            val app = requireContext().applicationContext as XtraApp
+            val app = context?.applicationContext as? XtraApp ?: return
             if (parentFragment is MultiviewFragment) {
                 val handle = chatV2SessionSlot.current()
                 if (handle != null) {
@@ -2338,8 +2338,9 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 viewModel.stopLiveChat()
                 return
             }
+            val channelIdArg = arguments?.getString(KEY_CHANNEL_ID)
             val active = app.xtraModule.chatSessionManager.active.value
-                ?.takeIf { it.spec.channelId == requireArguments().getString(KEY_CHANNEL_ID) }
+                ?.takeIf { it.spec.channelId == channelIdArg }
             active?.let { matching ->
                 app.applicationScope.launch {
                     app.xtraModule.chatSessionManager.stop(matching.key)

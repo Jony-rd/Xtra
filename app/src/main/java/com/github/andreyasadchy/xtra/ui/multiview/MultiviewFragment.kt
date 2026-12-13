@@ -96,6 +96,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     private var lastContentWidth = 0
     private var lastContentHeight = 0
     private var isChatEmoteMenuOpen = false
+    private var isUpdatingChat = false
     private var pipEnteredFromPortrait = false
 
     // Brightness/volume swipe, main stream only. Same shared settings and
@@ -301,18 +302,16 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         MultiviewStreamDeckDialog.dismiss()
-        if (_binding != null) {
-            requireActivity().findViewById<View>(R.id.navBarContainer)?.visibility = View.GONE
+        val currentBinding = _binding ?: return
+        activity?.findViewById<View>(R.id.navBarContainer)?.visibility = View.GONE
+        enterImmersiveMode()
+        currentBinding.root.post {
+            if (_binding == null || !isAdded) return@post
+            activity?.findViewById<View>(R.id.navBarContainer)?.visibility = View.GONE
             enterImmersiveMode()
-            binding.root.post {
-                if (_binding != null) {
-                    requireActivity().findViewById<View>(R.id.navBarContainer)?.visibility = View.GONE
-                    enterImmersiveMode()
-                }
-            }
-            updateOrientationLayout()
-            render()
         }
+        updateOrientationLayout()
+        render()
     }
 
     private fun enterImmersiveMode() {
@@ -356,7 +355,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
 
     override fun onDestroyView() {
         isChatEmoteMenuOpen = false
-        (requireContext().applicationContext as XtraApp).xtraModule.streamPreviewCoordinator.apply {
+        (context?.applicationContext as? XtraApp)?.xtraModule?.streamPreviewCoordinator?.apply {
             setMultiviewPickerActive(false)
             setMultiviewPlaybackActive(false)
         }
@@ -365,7 +364,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         swipeGestureController?.release(restoreBrightness = true)
         swipeGestureController = null
         swipeControllerIdentity = null
-        previousRequestedOrientation?.let { requireActivity().requestedOrientation = it }
+        previousRequestedOrientation?.let { activity?.requestedOrientation = it }
         previousRequestedOrientation = null
         controlsHandler.removeCallbacks(hideControls)
         controlsHandler.removeCallbacks(healthTickerRunnable)
@@ -384,7 +383,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         renderedChatKey = null
         renderedLayoutKey = null
         (activity as? MainActivity)?.clearMultiviewPictureInPicture()
-        requireActivity().findViewById<View>(R.id.navBarContainer)?.visibility = previousNavBarVisibility
+        activity?.findViewById<View>(R.id.navBarContainer)?.visibility = previousNavBarVisibility
         exitImmersiveMode()
         _binding = null
         super.onDestroyView()
@@ -430,7 +429,9 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         updateOrientationLayout()
         updateToolbar(state)
         updateChat(state)
-        binding.videoGrid.doOnLayout { renderTileBounds() }
+        binding.videoGrid.doOnLayout {
+            if (_binding != null) renderTileBounds()
+        }
     }
 
     /**
@@ -464,21 +465,21 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
      * multiview, so the rest of the app goes back to normal.
      */
     private fun toggleMultiviewOrientation() {
-        val activity = requireActivity()
+        val currentBinding = _binding ?: return
+        val hostActivity = activity ?: return
         if (previousRequestedOrientation == null) {
-            previousRequestedOrientation = activity.requestedOrientation
+            previousRequestedOrientation = hostActivity.requestedOrientation
         }
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        activity.requestedOrientation = if (landscape) {
+        hostActivity.requestedOrientation = if (landscape) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         } else {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
-        binding.root.postDelayed({
-            if (_binding != null) {
-                requireActivity().findViewById<View>(R.id.navBarContainer)?.visibility = View.GONE
-                enterImmersiveMode()
-            }
+        currentBinding.root.postDelayed({
+            if (_binding == null || !isAdded) return@postDelayed
+            activity?.findViewById<View>(R.id.navBarContainer)?.visibility = View.GONE
+            enterImmersiveMode()
         }, 150)
     }
 
@@ -549,14 +550,45 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         }
 
         renderedLayoutKey = layoutKey
-        binding.videoGrid.removeAllViews()
+        val desiredViews = plan.placements.mapNotNull { placement ->
+            slotViews[placement.identity]?.let { placement to it }
+        }
+        val currentOrderMatches = binding.videoGrid.childCount == desiredViews.size &&
+            desiredViews.indices.all { index -> binding.videoGrid.getChildAt(index) === desiredViews[index].second }
 
-        plan.placements.forEach { placement ->
-            val slotView = slotViews[placement.identity] ?: return@forEach
-            binding.videoGrid.addView(
-                slotView,
-                FrameLayout.LayoutParams(0, 0),
-            )
+        if (!currentOrderMatches) {
+            // Detach active players before removing/reordering views so TextureView surfaces
+            // are never torn down while ExoPlayer is still bound to them.
+            for (i in 0 until binding.videoGrid.childCount) {
+                val child = binding.videoGrid.getChildAt(i) as? MultiviewSlotView ?: continue
+                val targetIndex = desiredViews.indexOfFirst { it.second === child }
+                if (targetIndex != i) {
+                    viewModel.playbackCoordinator.detach(child.identity, child.playerView)
+                }
+            }
+            for (i in binding.videoGrid.childCount - 1 downTo 0) {
+                val child = binding.videoGrid.getChildAt(i) as? MultiviewSlotView
+                val targetIndex = desiredViews.indexOfFirst { it.second === child }
+                if (child == null || targetIndex != i) {
+                    binding.videoGrid.removeViewAt(i)
+                }
+            }
+            desiredViews.forEachIndexed { index, (_, slotView) ->
+                if (index >= binding.videoGrid.childCount || binding.videoGrid.getChildAt(index) !== slotView) {
+                    if (slotView.parent != null) {
+                        viewModel.playbackCoordinator.detach(slotView.identity, slotView.playerView)
+                        (slotView.parent as? ViewGroup)?.removeView(slotView)
+                    }
+                    binding.videoGrid.addView(
+                        slotView,
+                        index,
+                        FrameLayout.LayoutParams(1, 1),
+                    )
+                }
+            }
+        }
+
+        desiredViews.forEach { (placement, slotView) ->
             slotView.dragHandle.setOnTouchListener { v, event ->
                 if (event.action == MotionEvent.ACTION_DOWN) {
                     val clipData = ClipData.newPlainText("slot_identity", placement.identity)
@@ -601,7 +633,9 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
                     else -> true
                 }
             }
+            viewModel.playbackCoordinator.attach(placement.identity, slotView.playerView)
             slotView.doOnLayout {
+                if (_binding == null || !isAdded) return@doOnLayout
                 viewModel.playbackCoordinator.attach(placement.identity, slotView.playerView)
                 viewModel.playbackCoordinator.updateTileBounds(
                     placement.identity,
@@ -611,10 +645,16 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             }
         }
 
-        binding.videoGrid.doOnLayout { renderTileBounds() }
+        if (binding.videoGrid.width > 0 && binding.videoGrid.height > 0) {
+            renderTileBounds()
+        }
+        binding.videoGrid.doOnLayout {
+            if (_binding != null) renderTileBounds()
+        }
     }
 
     private fun renderTileBounds() {
+        val binding = _binding ?: return
         val parentWidth = binding.videoGrid.width
         val parentHeight = binding.videoGrid.height
         if (parentWidth <= 0 || parentHeight <= 0) return
@@ -716,18 +756,23 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     }
 
     private fun seekAllToLive(forceReload: Boolean = false) {
+        val currentBinding = _binding ?: return
         viewModel.playbackCoordinator.seekAllToLive(forceReload)
-        binding.seekToLiveButton.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-        binding.seekToLiveButton.setColorFilter(Color.parseColor("#00F5D4"))
-        binding.seekToLiveButton.animate().scaleX(1.25f).scaleY(1.25f).setDuration(150L).withEndAction {
-            binding.seekToLiveButton.animate().scaleX(1.0f).scaleY(1.0f).setDuration(150L).withEndAction {
-                binding.seekToLiveButton.clearColorFilter()
-            }.start()
+        currentBinding.seekToLiveButton.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        currentBinding.seekToLiveButton.setColorFilter(Color.parseColor("#00F5D4"))
+        currentBinding.seekToLiveButton.animate().scaleX(1.25f).scaleY(1.25f).setDuration(150L).withEndAction {
+            _binding?.seekToLiveButton?.let { button ->
+                button.animate().scaleX(1.0f).scaleY(1.0f).setDuration(150L).withEndAction {
+                    _binding?.seekToLiveButton?.clearColorFilter()
+                }.start()
+            }
         }.start()
         revealControls()
     }
 
     private fun updateToolbar(state: MultiviewSessionState) {
+        val binding = _binding ?: return
+        val ctx = context ?: return
         val active = state.streams.firstOrNull { stream ->
             MultiviewSessionReducer.stableIdentity(stream).equals(state.activeIdentity, true)
         }
@@ -735,8 +780,8 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
 
         binding.addStreamButton.isVisible = state.streams.size < MAX_STREAMS
         binding.pipButton.isVisible = (activity as? MainActivity)?.canMinimizeMultiview() == true &&
-            !(Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && requireActivity().isInPictureInPictureMode)
-        binding.chatButton.isVisible = !requireContext().prefs().getBoolean(C.CHAT_DISABLE, false) && active != null
+            !(Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity?.isInPictureInPictureMode == true)
+        binding.chatButton.isVisible = !ctx.prefs().getBoolean(C.CHAT_DISABLE, false) && active != null
         binding.seekToLiveButton.isVisible = state.streams.isNotEmpty()
         binding.streamDeckButton.isVisible = state.streams.isNotEmpty()
         binding.fillButton.setImageResource(R.drawable.ic_hw_spiderweb_fill)
@@ -823,34 +868,57 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             setOnLongClickListener {
                 viewModel.playbackCoordinator.seekToLive(currentChatIdentity, forceReload = true)
                 performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                Toast.makeText(requireContext(), R.string.multiview_refreshing_live, Toast.LENGTH_SHORT).show()
+                context?.let { ctx ->
+                    Toast.makeText(ctx, R.string.multiview_refreshing_live, Toast.LENGTH_SHORT).show()
+                }
                 true
             }
         }
     }
 
+    private fun commitChatTransaction(block: androidx.fragment.app.FragmentTransaction.() -> Unit) {
+        if (!isAdded || childFragmentManager.isDestroyed) return
+        val transaction = childFragmentManager.beginTransaction().apply(block)
+        if (childFragmentManager.isStateSaved) {
+            transaction.commitAllowingStateLoss()
+        } else {
+            try {
+                transaction.commitNowAllowingStateLoss()
+            } catch (_: IllegalStateException) {
+                if (isAdded && !childFragmentManager.isDestroyed) {
+                    childFragmentManager.beginTransaction().apply(block).commitAllowingStateLoss()
+                }
+            }
+        }
+    }
+
     private fun updateChat(state: MultiviewSessionState) {
+        if (!isAdded || childFragmentManager.isDestroyed || _binding == null) return
         val specialTwoStreamChat = isTwoStreamLandscapeChatOff(state)
         val showChat = state.chatVisible || specialTwoStreamChat
 
         if (!showChat) {
-            if (isChatEmoteMenuOpen) {
-                isChatEmoteMenuOpen = false
-                updateOrientationLayout()
-            }
-            if (renderedChatKey == null && childFragmentManager.findFragmentById(R.id.chatContent) == null) {
+            val emoteWasOpen = isChatEmoteMenuOpen
+            isChatEmoteMenuOpen = false
+            val toRemove = childFragmentManager.fragments.filter { it.id == R.id.chatContent }
+            if (renderedChatKey == null && toRemove.isEmpty()) {
+                if (emoteWasOpen) updateOrientationLayout()
                 return
             }
             renderedChatKey = null
-            childFragmentManager.fragments
-                .filter { it.id == R.id.chatContent }
-                .forEach { fragment ->
-                    releaseChatFragment(fragment)
+            isUpdatingChat = true
+            try {
+                toRemove.forEach(::releaseChatFragment)
+                if (toRemove.isNotEmpty()) {
+                    commitChatTransaction {
+                        toRemove.forEach(::remove)
+                    }
                 }
-            childFragmentManager.findFragmentById(R.id.chatContent)?.let { current ->
-                childFragmentManager.beginTransaction()
-                    .remove(current)
-                    .commitNowAllowingStateLoss()
+            } finally {
+                isUpdatingChat = false
+            }
+            if (emoteWasOpen && _binding != null) {
+                updateOrientationLayout()
             }
             return
         }
@@ -867,27 +935,34 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         val existing = childFragmentManager.findFragmentById(R.id.chatContent)
         val targetTag = "$SINGLE_CHAT_TAG$chatIdentity"
         if (key == renderedChatKey && existing != null && existing.tag == targetTag) return
-        if (isChatEmoteMenuOpen) {
-            isChatEmoteMenuOpen = false
-            updateOrientationLayout()
-        }
+
+        val emoteWasOpen = isChatEmoteMenuOpen
+        isChatEmoteMenuOpen = false
         renderedChatKey = key
 
-        childFragmentManager.fragments
-            .filter { it.id == R.id.chatContent }
-            .forEach { fragment ->
-                releaseChatFragment(fragment)
-            }
+        isUpdatingChat = true
+        try {
+            childFragmentManager.fragments
+                .filter { it.id == R.id.chatContent }
+                .forEach { fragment ->
+                    releaseChatFragment(fragment)
+                }
 
-        val fragment = ChatFragment.newInstance(
-            singleStream.channelId,
-            singleStream.channelLogin,
-            displayName(singleStream),
-            singleStream.id,
-        )
-        childFragmentManager.beginTransaction()
-            .replace(R.id.chatContent, fragment, targetTag)
-            .commitNowAllowingStateLoss()
+            val fragment = ChatFragment.newInstance(
+                singleStream.channelId,
+                singleStream.channelLogin,
+                displayName(singleStream),
+                singleStream.id,
+            )
+            commitChatTransaction {
+                replace(R.id.chatContent, fragment, targetTag)
+            }
+        } finally {
+            isUpdatingChat = false
+        }
+        if (emoteWasOpen && _binding != null) {
+            updateOrientationLayout()
+        }
     }
 
     private fun releaseChatFragment(fragment: Fragment) {
@@ -1141,7 +1216,9 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             binding.videoGrid.paddingBottom != 0
         ) {
             binding.videoGrid.updatePadding(0, 0, 0, 0)
-            binding.multiviewContent.doOnLayout { renderTileBounds() }
+            binding.multiviewContent.doOnLayout {
+                if (_binding != null) renderTileBounds()
+            }
         }
     }
 
@@ -1185,6 +1262,8 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     }
 
     private fun moveControlsToVideo() {
+        val ctx = context ?: return
+        val binding = _binding ?: return
         val targetHeight = dp(56)
         if (binding.controlsOverlay.parent !== binding.multiviewScreenRoot) {
             (binding.controlsOverlay.parent as? ViewGroup)?.removeView(binding.controlsOverlay)
@@ -1200,7 +1279,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
                 ),
             )
             binding.controlsOverlay.background =
-                ContextCompat.getDrawable(requireContext(), R.drawable.bg_multiview_toolbar)
+                ContextCompat.getDrawable(ctx, R.drawable.bg_multiview_toolbar)
         }
         if (binding.controlsOverlay.minimumHeight != targetHeight) {
             binding.controlsOverlay.minimumHeight = targetHeight
@@ -1261,7 +1340,8 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
 
     private fun updateOrientationLayout() {
         val binding = _binding ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && requireActivity().isInPictureInPictureMode) {
+        if (!isAdded) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity?.isInPictureInPictureMode == true) {
             binding.chatContainer.isVisible = false
             binding.specialRightColumn.isVisible = false
             binding.controlsOverlay.visibility = View.GONE
@@ -1357,8 +1437,10 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
                     layoutSpecialRightColumn(laidOutW, laidOutH)
                 } else {
                     binding.multiviewContent.doOnLayout {
-                        val totalWidth = binding.multiviewContent.width
-                        val totalHeight = binding.multiviewContent.height
+                        val currentBinding = _binding ?: return@doOnLayout
+                        if (!isAdded) return@doOnLayout
+                        val totalWidth = currentBinding.multiviewContent.width
+                        val totalHeight = currentBinding.multiviewContent.height
                         if (totalWidth > 0 && totalHeight > 0) {
                             layoutSpecialRightColumn(totalWidth, totalHeight)
                         }
@@ -1402,7 +1484,9 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 )
                 moveControlsToVideo()
-                binding.multiviewContent.doOnLayout { renderTileBounds() }
+                binding.multiviewContent.doOnLayout {
+                    if (_binding != null) renderTileBounds()
+                }
             }
         } else {
             moveChatToRoot()
@@ -1412,9 +1496,15 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             // Compact portrait: the video area is only as tall as the streams need
             // (16:9 tiles, no letterbox). Everything left over goes to chat.
             val root = binding.multiviewRoot
-            val availableHeight = root.height - root.paddingTop - root.paddingBottom
+            val dm = resources.displayMetrics
+            // During synchronous onConfigurationChanged, root may still have landscape dimensions;
+            // fall back to displayMetrics so portrait sizing never uses stale landscape width/height.
+            val hasPortraitRootBounds = root.width > 0 && root.height > 0 && root.height >= root.width
+            val effectiveWidth = if (hasPortraitRootBounds) root.width else dm.widthPixels
+            val rawHeight = if (hasPortraitRootBounds) root.height else dm.heightPixels
+            val availableHeight = (rawHeight - root.paddingTop - root.paddingBottom).coerceAtLeast(1)
             val chatOn = latestState.chatVisible
-            val videoHeight = portraitVideoHeight(root.width, availableHeight, chatOn)
+            val videoHeight = portraitVideoHeight(effectiveWidth, availableHeight, chatOn)
 
             if (chatOn) {
                 setLinearParams(binding.multiviewContent, ViewGroup.LayoutParams.MATCH_PARENT, videoHeight, 0f)
@@ -1431,7 +1521,10 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             }
 
             binding.multiviewRoot.doOnLayout {
-                binding.videoGrid.doOnLayout { renderTileBounds() }
+                val currentBinding = _binding ?: return@doOnLayout
+                currentBinding.videoGrid.doOnLayout {
+                    if (_binding != null) renderTileBounds()
+                }
             }
         }
     }
@@ -1440,7 +1533,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     fun onChatEmoteMenuVisibilityChanged(visible: Boolean) {
         if (isChatEmoteMenuOpen == visible) return
         isChatEmoteMenuOpen = visible
-        if (_binding != null) {
+        if (!isUpdatingChat && _binding != null) {
             updateOrientationLayout()
         }
     }
@@ -1578,7 +1671,9 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             renderedLayoutKey = null
             updateOrientationLayout()
             applyLayout(latestState)
-            binding.videoGrid.doOnLayout { renderTileBounds() }
+            binding.videoGrid.doOnLayout {
+                if (_binding != null) renderTileBounds()
+            }
         } else {
             pipEnteredFromPortrait = false
             binding.controlsOverlay.visibility = View.VISIBLE
@@ -1587,7 +1682,9 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             applyLayout(latestState)
             updateToolbar(latestState)
             updateChat(latestState)
-            binding.multiviewRoot.doOnLayout { renderTileBounds() }
+            binding.multiviewRoot.doOnLayout {
+                if (_binding != null) renderTileBounds()
+            }
             revealControls()
         }
     }

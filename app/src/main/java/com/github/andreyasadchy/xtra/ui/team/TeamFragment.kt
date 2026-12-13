@@ -307,7 +307,7 @@ class TeamFragment : PagedListFragment(), Scrollable {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-            binding.appBar.setExpanded(false, false)
+            _binding?.appBar?.setExpanded(false, false)
         }
     }
 

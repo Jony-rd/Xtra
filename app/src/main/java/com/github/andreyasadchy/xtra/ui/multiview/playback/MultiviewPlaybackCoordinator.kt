@@ -646,7 +646,7 @@ class MultiviewPlaybackCoordinator(
             val bufferMs = (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L)
             val timeline = player.currentTimeline
             val window = if (!timeline.isEmpty && player.currentMediaItemIndex in 0 until timeline.windowCount) {
-                timeline.getWindow(player.currentMediaItemIndex, healthWindow)
+                runCatching { timeline.getWindow(player.currentMediaItemIndex, healthWindow) }.getOrNull()
             } else {
                 null
             }
@@ -1634,8 +1634,13 @@ class MultiviewPlaybackCoordinator(
             restoreVaftPlayback(slot)
             slot.vaftAvoidanceJob?.cancel()
             slot.primaryRestoreJob?.cancel()
-            if (!slot.player.currentTimeline.isEmpty) {
-                val window = slot.player.currentTimeline.getWindow(slot.player.currentMediaItemIndex, healthWindow)
+            val timeline = slot.player.currentTimeline
+            val window = if (!timeline.isEmpty && slot.player.currentMediaItemIndex in 0 until timeline.windowCount) {
+                runCatching { timeline.getWindow(slot.player.currentMediaItemIndex, healthWindow) }.getOrNull()
+            } else {
+                null
+            }
+            if (window != null) {
                 controlled.selectFormat(selectedControlledFormat(slot.player))
                 val windowStartMs = window.windowStartTimeMs
                 if (windowStartMs != androidx.media3.common.C.TIME_UNSET) {
