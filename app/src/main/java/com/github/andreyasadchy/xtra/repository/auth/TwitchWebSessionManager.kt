@@ -87,6 +87,7 @@ class TwitchWebSessionManager(
     private var hasCookieSnapshot = false
     private var temporaryIntegritySession: GeckoSession? = null
     private val pendingBridgeLoads = mutableSetOf<GeckoSession>()
+    private val pendingBridgeUrls = mutableMapOf<GeckoSession, String>()
     @Volatile
     private var integrityRefreshWaiter: CompletableDeferred<Boolean>? = null
     @Volatile
@@ -119,6 +120,23 @@ class TwitchWebSessionManager(
         if (created) pageLoadStarted = false
         installBridgeAndLoad(currentSession)
         currentSession
+    }
+
+    /** Opens a standalone Twitch page inside the shared authenticated Gecko browser profile. */
+    fun openWebPageSession(url: String): GeckoSession = synchronized(sessionLock) {
+        GeckoSession().also { pageSession ->
+            pageSession.open(runtime())
+            installBridgeAndLoad(pageSession, url)
+        }
+    }
+
+    /** Closes a standalone Twitch page session while preserving the process-wide Gecko profile. */
+    fun closeWebPageSession(pageSession: GeckoSession) {
+        synchronized(sessionLock) {
+            pendingBridgeLoads.remove(pageSession)
+            pendingBridgeUrls.remove(pageSession)
+        }
+        runCatching { pageSession.close() }
     }
 
     /** Stops the current Twitch page while retaining the process-wide Gecko profile. */
@@ -290,48 +308,76 @@ class TwitchWebSessionManager(
         }
     }
 
-    private fun installBridgeAndLoad(currentSession: GeckoSession) {
+    private fun installBridgeAndLoad(currentSession: GeckoSession, targetUrl: String? = null) {
         if (bridgeInstalled) {
-            loadTwitchPage(currentSession)
+            loadTwitchPage(currentSession, targetUrl)
             return
         }
-        pendingBridgeLoads += currentSession
-        if (bridgeInstallationStarted) {
-            return
+        synchronized(sessionLock) {
+            if (targetUrl != null) {
+                pendingBridgeUrls[currentSession] = targetUrl
+            }
+            pendingBridgeLoads += currentSession
+            if (bridgeInstallationStarted) {
+                return
+            }
+            bridgeInstallationStarted = true
         }
-        bridgeInstallationStarted = true
         runtime().webExtensionController
             .ensureBuiltIn(SESSION_BRIDGE_LOCATION, SESSION_BRIDGE_ID)
             .accept(
                 { extension ->
                     if (extension == null) {
+                        val customSessions = synchronized(sessionLock) {
+                            pendingBridgeUrls.toMap().also { urls ->
+                                urls.keys.forEach { pendingBridgeLoads.remove(it) }
+                                pendingBridgeUrls.clear()
+                            }
+                        }
+                        customSessions.forEach { (pendingSession, url) ->
+                            loadTwitchPage(pendingSession, url)
+                        }
                         _state.value = TwitchWebSessionState.RecoverableError
                     } else {
                         bridgeInstalled = true
                         extension.setMessageDelegate(messageDelegate, NATIVE_APP)
-                        val sessionsToLoad = pendingBridgeLoads.toList()
-                        pendingBridgeLoads.clear()
+                        val (sessionsToLoad, customUrls) = synchronized(sessionLock) {
+                            val sessions = pendingBridgeLoads.toList()
+                            val urls = pendingBridgeUrls.toMap()
+                            pendingBridgeLoads.clear()
+                            pendingBridgeUrls.clear()
+                            sessions to urls
+                        }
                         sessionsToLoad.forEach { pendingSession ->
-                            loadTwitchPage(pendingSession)
+                            loadTwitchPage(pendingSession, customUrls[pendingSession])
                         }
                     }
                 },
                 {
-                    bridgeInstallationStarted = false
-                    pendingBridgeLoads.clear()
+                    val customSessions = synchronized(sessionLock) {
+                        bridgeInstallationStarted = false
+                        pendingBridgeLoads.clear()
+                        pendingBridgeUrls.toMap().also { pendingBridgeUrls.clear() }
+                    }
+                    customSessions.forEach { (pendingSession, url) ->
+                        loadTwitchPage(pendingSession, url)
+                    }
                     _state.value = TwitchWebSessionState.RecoverableError
                 },
             )
     }
 
-    private fun loadTwitchPage(currentSession: GeckoSession) {
+    private fun loadTwitchPage(currentSession: GeckoSession, targetUrl: String? = null) {
         if (currentSession === session) {
             if (pageLoadStarted) return
             pageLoadStarted = true
         }
-        currentSession.loadUri(
-            if (currentSession === temporaryIntegritySession) TWITCH_HOME_URL else TWITCH_LOGIN_URL,
-        )
+        val uri = targetUrl ?: if (currentSession === temporaryIntegritySession) {
+            TWITCH_HOME_URL
+        } else {
+            TWITCH_LOGIN_URL
+        }
+        currentSession.loadUri(uri)
     }
 
     private fun startIntegrityRefreshPage(): Boolean {
@@ -347,7 +393,10 @@ class TwitchWebSessionManager(
     private fun closeTemporaryIntegritySession() {
         val refreshSession = temporaryIntegritySession ?: return
         temporaryIntegritySession = null
-        pendingBridgeLoads.remove(refreshSession)
+        synchronized(sessionLock) {
+            pendingBridgeLoads.remove(refreshSession)
+            pendingBridgeUrls.remove(refreshSession)
+        }
         runCatching { refreshSession.close() }
     }
 
@@ -658,10 +707,17 @@ class TwitchWebSessionManager(
 
     private fun closeSessionInternal() {
         synchronized(sessionLock) {
-            session?.let { runCatching { it.close() } }
-            temporaryIntegritySession?.let { runCatching { it.close() } }
+            session?.let {
+                pendingBridgeLoads.remove(it)
+                pendingBridgeUrls.remove(it)
+                runCatching { it.close() }
+            }
+            temporaryIntegritySession?.let {
+                pendingBridgeLoads.remove(it)
+                pendingBridgeUrls.remove(it)
+                runCatching { it.close() }
+            }
             temporaryIntegritySession = null
-            pendingBridgeLoads.clear()
             session = null
             _loginSession.value = null
             pageLoadStarted = false
@@ -676,6 +732,7 @@ class TwitchWebSessionManager(
             temporaryIntegritySession?.let { runCatching { it.close() } }
             temporaryIntegritySession = null
             pendingBridgeLoads.clear()
+            pendingBridgeUrls.clear()
             session = null
             _loginSession.value = null
             pageLoadStarted = false

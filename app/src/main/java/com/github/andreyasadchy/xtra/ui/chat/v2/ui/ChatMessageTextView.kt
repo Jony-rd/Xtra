@@ -117,6 +117,18 @@ open class ChatMessageTextView private constructor(
         attrs,
     )
 
+    init {
+        if (attrs == null) {
+            setTextColor(
+                com.google.android.material.color.MaterialColors.getColor(
+                    this,
+                    com.google.android.material.R.attr.colorOnSurface,
+                    currentTextColor,
+                ),
+            )
+        }
+    }
+
     // The renderer supplies the resolved style so PiP can force edge-to-edge rows.
     // Until the first style update, keep the saved preference as the default.
     private var edgePaddingDpOverride: Int? = null
@@ -1409,6 +1421,7 @@ open class ChatMessageTextView private constructor(
                 { layerSpec -> drawableFor(layerSpec.key) },
                 { assetRenderState(compositionKey, layerSpecs) },
                 fallbackMode,
+                ::fallbackInkColor,
             ),
             start,
             end,
@@ -1437,6 +1450,36 @@ open class ChatMessageTextView private constructor(
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
         }
+    }
+
+    private fun fallbackInkColor(paintColor: Int): Int {
+        val surfaceColor = com.google.android.material.color.MaterialColors.getColor(
+            this,
+            com.google.android.material.R.attr.colorSurface,
+            Color.BLACK,
+        )
+        val rowBg = boundRow?.background
+        val effectiveBg = when {
+            rowBg == null || rowBg == Color.TRANSPARENT -> surfaceColor
+            Color.alpha(rowBg) >= 200 -> ColorUtils.setAlphaComponent(rowBg, 255)
+            else -> ColorUtils.compositeColors(rowBg, ColorUtils.setAlphaComponent(surfaceColor, 255))
+        }
+        val opaqueBg = ColorUtils.setAlphaComponent(effectiveBg, 255)
+        val opaquePaint = ColorUtils.setAlphaComponent(paintColor, 255)
+        if (ColorUtils.calculateContrast(opaquePaint, opaqueBg) >= 3.0) {
+            return paintColor
+        }
+        val onSurface = com.google.android.material.color.MaterialColors.getColor(
+            this,
+            com.google.android.material.R.attr.colorOnSurface,
+            if (ColorUtils.calculateLuminance(opaqueBg) < 0.5) Color.WHITE else Color.BLACK,
+        )
+        val opaqueOnSurface = ColorUtils.setAlphaComponent(onSurface, 255)
+        if (ColorUtils.calculateContrast(opaqueOnSurface, opaqueBg) >= 3.0) {
+            return ColorUtils.setAlphaComponent(opaqueOnSurface, Color.alpha(paintColor))
+        }
+        val safeInk = if (ColorUtils.calculateLuminance(opaqueBg) < 0.5) Color.WHITE else 0xFF1C1B1F.toInt()
+        return ColorUtils.setAlphaComponent(safeInk, Color.alpha(paintColor))
     }
 
     private fun rebindResolvedAssetDimensions(): Boolean {
@@ -1886,6 +1929,7 @@ private class ChatAssetSpan(
     private val drawableFor: (ChatAssetSpec) -> Drawable?,
     private val renderState: () -> ChatAssetRenderState,
     private val fallbackMode: ChatAssetFallbackMode,
+    private val resolveInkColor: (Int) -> Int,
 ) : ReplacementSpan() {
     private val compositionWidth = spec.compositionWidth
     private val compositionHeight = spec.compositionHeight
@@ -1927,8 +1971,10 @@ private class ChatAssetSpan(
 
     /** Keeps a cold-cache emote readable without changing its final inline width. */
     private fun drawPendingFallback(canvas: Canvas, x: Float, top: Int, bottom: Int, paint: Paint) {
+        val safeColor = resolveInkColor(paint.color)
         val pendingPaint = TextPaint(fallbackPaint(paint)).apply {
-            alpha = (paint.alpha * PENDING_FALLBACK_ALPHA).roundToInt()
+            color = safeColor
+            alpha = (Color.alpha(safeColor) * PENDING_FALLBACK_ALPHA).roundToInt()
             textAlign = Paint.Align.CENTER
         }
         val label = TextUtils.ellipsize(
@@ -1973,7 +2019,7 @@ private class ChatAssetSpan(
         val label = fallback.trim().ifEmpty { "?" }
         val fallbackPaint = fallbackPaint(paint)
         val reservedWidth = maxOf(compositionWidth, fallbackPaint.measureText(label).roundToInt())
-        paint.color = oldColor
+        paint.color = resolveInkColor(oldColor)
         paint.style = Paint.Style.FILL
         paint.textAlign = Paint.Align.CENTER
         paint.textSize = fallbackPaint.textSize

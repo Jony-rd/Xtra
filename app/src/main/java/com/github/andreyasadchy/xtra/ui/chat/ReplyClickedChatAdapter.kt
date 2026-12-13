@@ -1,6 +1,7 @@
 package com.github.andreyasadchy.xtra.ui.chat
 
 import android.view.ViewGroup
+import com.google.android.material.color.MaterialColors
 import androidx.recyclerview.widget.RecyclerView
 import com.github.andreyasadchy.xtra.model.chat.ChatMessage
 import com.github.andreyasadchy.xtra.ui.chat.v2.assets.ChatAssetRepository
@@ -33,6 +34,7 @@ class ReplyClickedChatAdapter(
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder = ViewHolder(
         ChatMessageTextView(parent.context, v2Assets).apply {
+            setTextColor(MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurface))
             setMessageTextSizeSp(messageTextSize)
             setAnimateGifs(animateGifs)
             layoutParams = RecyclerView.LayoutParams(-1, -2)

@@ -967,7 +967,7 @@ class ChatV2RendererController(
         private const val EXTERNAL_SESSION_GENERATION = Long.MIN_VALUE
         private const val MAX_CATALOG_BADGE_WARM = 96
         private const val MAX_STV_BADGE_WARM = 48
-        private const val MAX_RECENT_EMOTE_WARM = 48
+        private const val MAX_RECENT_EMOTE_WARM = 20
         private val PRIORITY_BADGE_SET_IDS = setOf(
             "subscriber",
             "bits",

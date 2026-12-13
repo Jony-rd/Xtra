@@ -24,6 +24,7 @@ import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatAssetKey
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatAssetDimensions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 
 /** One Coil-backed loader for v2 chat assets. */
@@ -43,13 +44,19 @@ class CoilChatAssetLoader(
         if (isBundledAsset(url)) {
             loadBundled(url)?.let { return it }
         }
-        var result = execute(url)
-        if (result is ErrorResult) {
-            Twemoji.cdnFallbackUrl(url)?.let { result = execute(it) }
+        var result = executeBounded(url)
+        if (result == null || result is ErrorResult) {
+            val fallbackUrl = Twemoji.cdnFallbackUrl(url) ?: lowerResolutionFallbackUrl(url)
+            if (fallbackUrl != null && fallbackUrl != url) {
+                result = executeBounded(fallbackUrl) ?: result
+            }
         }
-        return when (val result = result) {
+        if (result == null) {
+            throw ChatAssetLoadException(statusCode = 408)
+        }
+        return when (val finalResult = result) {
             is SuccessResult -> {
-                val image = result.image
+                val image = finalResult.image
                 val dimensions = image.asDrawable(context.resources).let { drawable ->
                     val width = drawable.intrinsicWidth
                     val height = drawable.intrinsicHeight
@@ -79,7 +86,7 @@ class CoilChatAssetLoader(
                     }
                 }
             }
-            is ErrorResult -> throw ChatAssetLoadException(result.throwable.httpStatusCode(), result.throwable)
+            is ErrorResult -> throw ChatAssetLoadException(finalResult.throwable.httpStatusCode(), finalResult.throwable)
         }
     }
 
@@ -101,6 +108,18 @@ class CoilChatAssetLoader(
             override fun intrinsicDimensions() = dimensions
             override fun holdsDecodedImage() = true
         }
+    }
+
+    private suspend fun executeBounded(url: String) = withTimeoutOrNull(ASSET_LOAD_TIMEOUT_MS) {
+        execute(url)
+    }
+
+    private fun lowerResolutionFallbackUrl(url: String): String? = when {
+        url.contains("cdn.7tv.app/") -> SEVENTV_SIZE_REGEX.replace(url) { "/1x${it.groupValues[2]}" }.takeIf { it != url }
+        url.contains("cdn.betterttv.net/emote/") -> BTTV_SIZE_REGEX.replace(url) { "/1x${it.groupValues[2]}" }.takeIf { it != url }
+        url.contains("static-cdn.jtvnw.net/emoticons/v2/") -> TWITCH_SIZE_REGEX.replace(url) { "/1.0${it.groupValues[2]}" }.takeIf { it != url }
+        url.contains("cdn.frankerfacez.com/emote/") -> FFZ_SIZE_REGEX.replace(url) { "/emote/${it.groupValues[1]}/1${it.groupValues[2]}" }.takeIf { it != url }
+        else -> null
     }
 
     private suspend fun execute(url: String) = imageLoader.execute(
@@ -157,5 +176,10 @@ class CoilChatAssetLoader(
         const val ASSET_URI_PREFIX = "file:///android_asset/"
         const val BUNDLED_CACHE_ENTRIES = 384
         const val BUNDLED_DECODE_THREADS = 3
+        const val ASSET_LOAD_TIMEOUT_MS = 6_000L
+        val SEVENTV_SIZE_REGEX = Regex("""(/(?:2x|3x|4x))(\.(?:webp|gif|png|avif)(?:\?.*)?)$""", RegexOption.IGNORE_CASE)
+        val BTTV_SIZE_REGEX = Regex("""(/(?:2x|3x))(\.webp(?:\?.*)?|(?:\?.*)?)$""", RegexOption.IGNORE_CASE)
+        val TWITCH_SIZE_REGEX = Regex("""(/(?:2\.0|3\.0))(\?.*)?$""", RegexOption.IGNORE_CASE)
+        val FFZ_SIZE_REGEX = Regex("""/emote/([^/]+)/(?:2|4)(\.gif(?:\?.*)?|(?:\?.*)?)$""", RegexOption.IGNORE_CASE)
     }
 }

@@ -17,7 +17,9 @@ import com.github.andreyasadchy.xtra.util.TwitchApiHelper
 import com.github.andreyasadchy.xtra.util.NetworkUtils
 import com.github.andreyasadchy.xtra.util.prefs
 import com.github.andreyasadchy.xtra.util.tokenPrefs
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -165,14 +167,16 @@ class TwitchChatCatalogSource(
                 val viewerId = context.tokenPrefs().getString(C.USER_ID, null)
                 if (viewerId.isNullOrBlank()) return@async ChatCatalogProviderUpdate(emptyMap())
                 try {
-                    val emotes = playerRepository.loadUserEmotes(
-                        network,
-                        helix,
-                        gql,
-                        channelId,
-                        viewerId,
-                        animateGifs = context.prefs().getBoolean(C.ANIMATED_EMOTES, true),
-                    )
+                    val emotes = withTimeoutOrNull(TWITCH_EMOTE_TIMEOUT_MS) {
+                        playerRepository.loadUserEmotes(
+                            network,
+                            helix,
+                            gql,
+                            channelId,
+                            viewerId,
+                            animateGifs = context.prefs().getBoolean(C.ANIMATED_EMOTES, true),
+                        )
+                    } ?: throw IOException("Timed out loading Twitch user emotes")
                     val mapped = twitchEmoteMap(emotes)
                     // Signed-in viewers always have global Twitch emotes. An empty
                     // response must stay retryable and must not erase a good catalog.
@@ -187,14 +191,16 @@ class TwitchChatCatalogSource(
                 }
             }
             val cheermotes = async { previous?.cheermotes ?: provider {
-                playerRepository.loadCheerEmotes(
-                    network,
-                    helix,
-                    gql,
-                    channelId,
-                    channelLogin,
-                    animateGifs = context.prefs().getBoolean(C.ANIMATED_EMOTES, true),
-                ).mapNotNull { it.toCatalog() }.toMap()
+                withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                    playerRepository.loadCheerEmotes(
+                        network,
+                        helix,
+                        gql,
+                        channelId,
+                        channelLogin,
+                        animateGifs = context.prefs().getBoolean(C.ANIMATED_EMOTES, true),
+                    )
+                }?.mapNotNull { it.toCatalog() }?.toMap() ?: throw IOException("Timed out loading cheermotes")
             }?.also { update -> emitPartial { it.copy(cheermotes = update) } } }
             ChatCatalogLoadResult(
                 twitch = twitch.await(),
@@ -254,9 +260,11 @@ class TwitchChatCatalogSource(
             val hadPrevious = globalState != null
             val result = globalState ?: scopeUpdate(channel = false) {
                 val response = globalCatalogCache.get(GlobalCatalogKey.SEVEN_TV, forceGlobal) {
-                    playerRepository.loadGlobalSTVEmoteSetResponse(network).also {
-                        playerRepository.loadSTVEmoteSet(it, useWebp, true)
-                    }
+                    withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                        playerRepository.loadGlobalSTVEmoteSetResponse(network).also {
+                            playerRepository.loadSTVEmoteSet(it, useWebp, true)
+                        }
+                    } ?: throw IOException("Timed out loading global 7TV emotes")
                 }
                 playerRepository.loadSTVEmoteSet(response, useWebp, true).second
             }.map { emoteMap(it, ChatAssetProvider.SEVEN_TV, ChatEmoteScope.GLOBAL) }
@@ -273,18 +281,20 @@ class TwitchChatCatalogSource(
                 channel = true,
                 emptyValue = emptyList(),
             ) {
-                val user = playerRepository.loadSTVUser(
-                    playerRepository.loadSTVUserResponse(network, channelId, throwOnHttpError = true),
-                    useWebp,
-                )
-                loadedSetId = user.first
-                user.second ?: if (!user.first.isNullOrBlank()) {
-                    playerRepository.loadSTVEmoteSet(
-                        playerRepository.loadSTVEmoteSetResponse(network, user.first!!, throwOnHttpError = true),
+                withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                    val user = playerRepository.loadSTVUser(
+                        playerRepository.loadSTVUserResponse(network, channelId, throwOnHttpError = true),
                         useWebp,
-                        false,
-                    ).second
-                } else emptyList()
+                    )
+                    loadedSetId = user.first
+                    user.second ?: if (!user.first.isNullOrBlank()) {
+                        playerRepository.loadSTVEmoteSet(
+                            playerRepository.loadSTVEmoteSetResponse(network, user.first!!, throwOnHttpError = true),
+                            useWebp,
+                            false,
+                        ).second
+                    } else emptyList()
+                } ?: throw IOException("Timed out loading channel 7TV emotes")
             }.map { emoteMap(it, ChatAssetProvider.SEVEN_TV, ChatEmoteScope.CHANNEL) }
             synchronized(lock) {
                 channelSetId = loadedSetId ?: channelSetId
@@ -380,9 +390,11 @@ class TwitchChatCatalogSource(
             val hadPrevious = globalState != null
             val result = globalState ?: scopeUpdate(channel = false) {
                 val response = globalCatalogCache.get(GlobalCatalogKey.BTTV, forceGlobal) {
-                    playerRepository.loadGlobalBTTVEmotesResponse(network).also {
-                        playerRepository.loadGlobalBTTVEmotes(it, useWebp)
-                    }
+                    withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                        playerRepository.loadGlobalBTTVEmotesResponse(network).also {
+                            playerRepository.loadGlobalBTTVEmotes(it, useWebp)
+                        }
+                    } ?: throw IOException("Timed out loading global BTTV emotes")
                 }
                 playerRepository.loadGlobalBTTVEmotes(response, useWebp)
             }.map { emoteMap(it, ChatAssetProvider.BTTV, ChatEmoteScope.GLOBAL) }
@@ -395,14 +407,16 @@ class TwitchChatCatalogSource(
         val channelJob = async {
             val hadPrevious = channelState != null
             val result = channelState ?: scopeUpdate(channel = true, emptyValue = emptyList()) {
-                playerRepository.loadBTTVEmotes(
-                    playerRepository.loadBTTVEmotesResponse(
-                        network,
-                        channelId,
-                        throwOnHttpError = true,
-                    ),
-                    useWebp,
-                )
+                withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                    playerRepository.loadBTTVEmotes(
+                        playerRepository.loadBTTVEmotesResponse(
+                            network,
+                            channelId,
+                            throwOnHttpError = true,
+                        ),
+                        useWebp,
+                    )
+                } ?: throw IOException("Timed out loading channel BTTV emotes")
             }.map { emoteMap(it, ChatAssetProvider.BTTV, ChatEmoteScope.CHANNEL) }
             synchronized(lock) { channelState = result }
             if (!hadPrevious && result is ScopeUpdate.Success) {
@@ -435,9 +449,11 @@ class TwitchChatCatalogSource(
             val hadPrevious = globalState != null
             val result = globalState ?: scopeUpdate(channel = false) {
                 val response = globalCatalogCache.get(GlobalCatalogKey.FFZ, forceGlobal) {
-                    playerRepository.loadGlobalFFZEmotesResponse(network).also {
-                        playerRepository.loadGlobalFFZEmotes(it)
-                    }
+                    withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                        playerRepository.loadGlobalFFZEmotesResponse(network).also {
+                            playerRepository.loadGlobalFFZEmotes(it)
+                        }
+                    } ?: throw IOException("Timed out loading global FFZ emotes")
                 }
                 playerRepository.loadGlobalFFZEmotes(response)
             }.map { emoteMap(it, ChatAssetProvider.FFZ, ChatEmoteScope.GLOBAL) }
@@ -450,13 +466,15 @@ class TwitchChatCatalogSource(
         val channelJob = async {
             val hadPrevious = channelState != null
             val result = channelState ?: scopeUpdate(channel = true, emptyValue = emptyList()) {
-                playerRepository.loadFFZEmotes(
-                    playerRepository.loadFFZEmotesResponse(
-                        network,
-                        channelId,
-                        throwOnHttpError = true,
-                    ),
-                )
+                withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                    playerRepository.loadFFZEmotes(
+                        playerRepository.loadFFZEmotesResponse(
+                            network,
+                            channelId,
+                            throwOnHttpError = true,
+                        ),
+                    )
+                } ?: throw IOException("Timed out loading channel FFZ emotes")
             }.map { emoteMap(it, ChatAssetProvider.FFZ, ChatEmoteScope.CHANNEL) }
             synchronized(lock) { channelState = result }
             if (!hadPrevious && result is ScopeUpdate.Success) {
@@ -472,7 +490,7 @@ class TwitchChatCatalogSource(
         emotes.forEach { emote ->
             val name = emote.name?.takeIf { it.isNotBlank() } ?: return@forEach
             if (name in this) return@forEach
-            val url = emote.url4x ?: emote.url3x ?: emote.url2x ?: emote.url1x ?: return@forEach
+            val url = preferredChatEmoteUrl(emote.url1x, emote.url2x, emote.url3x, emote.url4x) ?: return@forEach
             val hasProviderDimensions = emote.width?.let { it > 0 } == true &&
                 emote.height?.let { it > 0 } == true
             val dimensions = ChatAssetDimensionsResolver.resolve(
@@ -501,7 +519,7 @@ class TwitchChatCatalogSource(
             val name = emote.name?.takeIf { it.isNotBlank() } ?: return@forEach
             val id = emote.id?.takeIf { it.isNotBlank() } ?: return@forEach
             if (name in this) return@forEach
-            val url = emote.url4x ?: emote.url3x ?: emote.url2x ?: emote.url1x ?: return@forEach
+            val url = preferredChatEmoteUrl(emote.url1x, emote.url2x, emote.url3x, emote.url4x) ?: return@forEach
             val key = ChatAssetKey(url)
             val dimensions = ChatAssetDimensionsResolver.resolve(key)
             put(
@@ -526,7 +544,7 @@ class TwitchChatCatalogSource(
     }
 
     private fun TwitchBadge.toCatalog(): ChatCatalogBadge {
-        val url = url4x ?: url3x ?: url2x ?: url1x
+        val url = preferredChatEmoteUrl(url1x, url2x, url3x, url4x)
         return ChatCatalogBadge(
             name = "$setId:$version",
             asset = ChatAssetSpec(
@@ -608,10 +626,25 @@ class TwitchChatCatalogSource(
     } catch (_: Throwable) {
         null
     }
+
+    private companion object {
+        const val PROVIDER_TIMEOUT_MS = 8_000L
+        const val TWITCH_EMOTE_TIMEOUT_MS = 10_000L
+    }
 }
 
+private fun preferredChatEmoteUrl(
+    url1x: String?,
+    url2x: String?,
+    url3x: String?,
+    url4x: String?,
+): String? = url2x?.takeIf { it.isNotBlank() }
+    ?: url3x?.takeIf { it.isNotBlank() }
+    ?: url1x?.takeIf { it.isNotBlank() }
+    ?: url4x?.takeIf { it.isNotBlank() }
+
 internal fun CheerEmote.toCatalog(): Pair<String, ChatCatalogCheermote>? {
-    val url = url4x ?: url3x ?: url2x ?: url1x ?: return null
+    val url = preferredChatEmoteUrl(url1x, url2x, url3x, url4x) ?: return null
     val key = "twitch-cheer:$name:$minBits"
     val color = color?.let { value -> runCatching { Color.parseColor(value) }.getOrNull() }
     return key to ChatCatalogCheermote(

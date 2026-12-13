@@ -110,6 +110,52 @@ class BadgeLibraryRepository(
         }
     }
 
+    fun isRewardBadgeOwned(campaignId: String?, vararg names: String?): Boolean {
+        val candidates = names.mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+        val normalizedCampaignId = campaignId?.trim()?.takeIf(String::isNotEmpty)
+        if (normalizedCampaignId != null && normalizedCampaignId in completedCampaignIds) {
+            return true
+        }
+        val badges = _state.value.badges
+        return badges.any { badge ->
+            if (!badge.isOwnedOnTwitch) return@any false
+            val matchesCampaign = normalizedCampaignId != null && badge.campaignId == normalizedCampaignId
+            val matchesName = candidates.any { candidate ->
+                badge.title.equals(candidate, ignoreCase = true) ||
+                    badge.campaignName.equals(candidate, ignoreCase = true)
+            }
+            matchesCampaign || matchesName
+        }
+    }
+
+    fun isSingleRewardOwned(vararg names: String?): Boolean {
+        val candidates = names.mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+        if (candidates.isEmpty()) return false
+        return _state.value.badges.any { badge ->
+            badge.isOwnedOnTwitch && candidates.any { candidate ->
+                badge.title.equals(candidate, ignoreCase = true)
+            }
+        }
+    }
+
+    fun ownedBadgeTitlesMatching(campaignId: String?, vararg names: String?): List<String> {
+        val candidates = names.mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+        val normalizedCampaignId = campaignId?.trim()?.takeIf(String::isNotEmpty)
+        return _state.value.badges
+            .asSequence()
+            .filter { it.isOwnedOnTwitch }
+            .filter { badge ->
+                (normalizedCampaignId != null && badge.campaignId == normalizedCampaignId) ||
+                    candidates.any { candidate ->
+                        badge.campaignName.equals(candidate, ignoreCase = true) ||
+                            badge.title.equals(candidate, ignoreCase = true)
+                    }
+            }
+            .map { it.title }
+            .distinct()
+            .toList()
+    }
+
     fun repeatTimesFor(vararg names: String?): Int? {
         val candidates = names.mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
         if (candidates.isEmpty()) return null

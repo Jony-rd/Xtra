@@ -375,8 +375,8 @@ class XtraModule(private val application: Application) {
     }
     val okHttpClient = lazy {
         val dispatcher = okhttp3.Dispatcher().apply {
-            maxRequests = 96
-            maxRequestsPerHost = 24
+            maxRequests = 128
+            maxRequestsPerHost = 32
         }
         OkHttpClient.Builder().apply {
             dispatcher(dispatcher)

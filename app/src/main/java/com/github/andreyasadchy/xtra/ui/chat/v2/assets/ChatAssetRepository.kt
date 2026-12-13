@@ -35,6 +35,7 @@ class ChatAssetRepository(
     private val isPriorityAsset: (ChatAssetKey) -> Boolean = { false },
     private val maxPriorityEntries: Int = 512,
     private val maxConcurrentPriorityLoads: Int = 6,
+    private val maxConcurrentPrefetchLoads: Int = 6,
 ) {
     private val repositoryJob: Job? = scope.coroutineContext[Job]
     private val states = LinkedHashMap<ChatAssetKey, ChatAssetState>(maxEntries, .75f, true)
@@ -47,6 +48,7 @@ class ChatAssetRepository(
     private val loadPermits = Semaphore(maxConcurrentLoads.coerceAtLeast(1))
     private val bulkLoadPermits = Semaphore(maxConcurrentBulkLoads.coerceAtLeast(1))
     private val priorityLoadPermits = Semaphore(maxConcurrentPriorityLoads.coerceAtLeast(1))
+    private val prefetchLoadPermits = Semaphore(maxConcurrentPrefetchLoads.coerceAtLeast(1))
     private val queuedPrefetch = LinkedHashSet<ChatAssetKey>()
     private val _changes = MutableStateFlow<ChatAssetKey?>(null)
     val changes: StateFlow<ChatAssetKey?> = _changes.asStateFlow()
@@ -229,17 +231,34 @@ class ChatAssetRepository(
                 try {
                     var completedAt: Long
                     val state = try {
+                        val hasObservers = synchronized(this@ChatAssetRepository) {
+                            !listeners[key].isNullOrEmpty()
+                        }
+                        val isPrefetchOnly = !priority && !isBulkAsset(key) && !hasObservers
                         val permitPool = when {
                             priority -> priorityLoadPermits
                             isBulkAsset(key) -> bulkLoadPermits
                             else -> loadPermits
                         }
-                        val loaded = permitPool.withPermit {
-                            synchronized(this@ChatAssetRepository) { activeLoads += key }
-                            try {
-                                loader.load(key)
-                            } finally {
-                                synchronized(this@ChatAssetRepository) { activeLoads -= key }
+                        val loaded = if (isPrefetchOnly) {
+                            prefetchLoadPermits.withPermit {
+                                permitPool.withPermit {
+                                    synchronized(this@ChatAssetRepository) { activeLoads += key }
+                                    try {
+                                        loader.load(key)
+                                    } finally {
+                                        synchronized(this@ChatAssetRepository) { activeLoads -= key }
+                                    }
+                                }
+                            }
+                        } else {
+                            permitPool.withPermit {
+                                synchronized(this@ChatAssetRepository) { activeLoads += key }
+                                try {
+                                    loader.load(key)
+                                } finally {
+                                    synchronized(this@ChatAssetRepository) { activeLoads -= key }
+                                }
                             }
                         }
                         loaded?.intrinsicDimensions()?.let { dimensions ->
@@ -357,11 +376,11 @@ class ChatAssetRepository(
     }
 
     private fun retryDelay(attempt: Int): Long = when (attempt) {
-        1 -> 1_000L
-        2 -> 3_000L
-        3 -> 10_000L
-        4 -> 30_000L
-        else -> 60_000L
+        1 -> 500L
+        2 -> 1_500L
+        3 -> 4_000L
+        4 -> 10_000L
+        else -> 30_000L
     }
 
     private fun trimCacheLocked() {

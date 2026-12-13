@@ -14,4 +14,25 @@
     <string name="sd2_show_more" translatable="false">Show more</string>
     <string name="sd2_show_less" translatable="false">Show less</string>
     <string name="sd2_bar_description" translatable="false">%1$d of %2$d days complete</string>
+    <string name="sd2_available_one" translatable="false">1 Available Drop</string>
+    <string name="sd2_available_many" translatable="false">%1$d Available Drops</string>
+    <string name="sd2_available_in_progress" translatable="false">%1$d Available Drops · %2$d in progress</string>
+    <string name="sd2_available_ready" translatable="false">%1$d Available Drops · %2$d ready</string>
+    <string name="sd2_watch_drops_header" translatable="false">Watch Drops</string>
+    <string name="sd2_watch_drops_action" translatable="false">Live Progress &amp; Swap</string>
+    <string name="sd2_watch_drops_hint" translatable="false">View live evolution stage, day timer &amp; Swap on Twitch</string>
+    <string name="sd2_watch_drops_unlocked" translatable="false">Unlocked on Twitch: %1$s · Tap to view &amp; Swap</string>
+    <string name="sd2_watch_requirement_days" translatable="false">Watch %1$d min/day · %2$d days</string>
+    <string name="sd2_earned_on_twitch" translatable="false">Earned on Twitch</string>
+    <string name="sd2_track_swap_twitch" translatable="false">Track &amp; Swap</string>
+    <string name="sd2_how_to_earn_toggle" translatable="false">How to earn</string>
+    <string name="sd2_hide_details_toggle" translatable="false">Hide details</string>
+    <string name="sd2_info_title" translatable="false">Drops &amp; More Info</string>
+    <string name="sd2_watch_drops_title" translatable="false">Watch Drops &amp; Swap</string>
+    <string name="sd2_tab_channel" translatable="false">Channel</string>
+    <string name="sd2_tab_inventory" translatable="false">Inventory</string>
+    <string name="sd2_action_filter" translatable="false">Filter streams</string>
+    <string name="sd2_action_inventory" translatable="false">Drops page</string>
+    <string name="sd2_action_back" translatable="false">Back</string>
+    <string name="sd2_action_close" translatable="false">Close</string>
 </resources>

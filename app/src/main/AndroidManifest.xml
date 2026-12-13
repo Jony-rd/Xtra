@@ -88,6 +88,12 @@
             android:exported="false"
             android:screenOrientation="unspecified"
             android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".ui.drops.TwitchWatchDropsActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:exported="false"
+            android:screenOrientation="unspecified"
+            android:windowSoftInputMode="adjustResize" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
