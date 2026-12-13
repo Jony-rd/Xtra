@@ -186,7 +186,7 @@ class TwitchWatchDropsActivity : AppCompatActivity() {
     private fun updateTabAppearance() {
         val activeColor = MaterialColors.getColor(
             binding.root,
-            com.google.android.material.R.attr.colorPrimary,
+            androidx.appcompat.R.attr.colorPrimary,
         )
         val inactiveColor = MaterialColors.getColor(
             binding.root,
