@@ -98,6 +98,7 @@ import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatUserClearReason
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatEmoteInteraction
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatGifInteraction
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatReward
+import com.github.andreyasadchy.xtra.ui.chat.v2.presentation.ChatPiece
 import com.github.andreyasadchy.xtra.ui.chat.v2.presentation.ChatRowUiModel
 import com.github.andreyasadchy.xtra.ui.chat.v2.presentation.ChatRowCompiler
 import com.github.andreyasadchy.xtra.ui.chat.v2.catalog.ChatAssetProvider
@@ -326,6 +327,8 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
 
     private var autoCompleteAdapter: AutoCompleteAdapter<Any>? = null
     private var recommendationAdapter: EmoteRecommendationAdapter? = null
+    private var spamEmoteAdapter: SpamEmoteAdapter? = null
+    private val spamEmoteTracker = SpamEmoteTracker()
     private var userRecommendationAdapter: ChatUserRecommendationAdapter? = null
     private var commandRecommendationAdapter: ChatCommandSuggestionAdapter? = null
     private var emoteAutocompleteEnabled = true
@@ -571,6 +574,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         dropCalloutMinimized = savedInstanceState?.getBoolean(KEY_DROP_CALLOUT_MINIMIZED, true) ?: true
         setupEmotePickerSizing()
         setupDropCallout()
+        setupSpamEmoteStrip()
         val chatSessionManager = (requireContext().applicationContext as XtraApp).xtraModule.chatSessionManager
         if (!sharedSessionOnly) {
             viewLifecycleOwner.lifecycleScope.launch {
@@ -2969,6 +2973,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         binding.emotes.isEnabled = !anonymousModeActive
         updateComposerButtons()
         updateRecommendationVisibility()
+        updateSpamEmoteVisibility()
         updateSlowModeIndicator(viewModel.slowModeState.value)
     }
 
@@ -4084,12 +4089,12 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         }
     }
 
-    private fun sendMessage(replyId: String? = null): Boolean {
+    private fun sendMessage(replyId: String? = null, quickEmote: String? = null): Boolean {
         if (!messagingEnabled || anonymousModeActive || composerSubmissionInProgress || moderatorActionInFlight) return false
         with(binding) {
             val overlay = composerOverlayState
             if (overlay != null) {
-                val text = EmojiPickerCatalog.replaceAliases(editText.text).trim()
+                val text = quickEmote?.trim() ?: EmojiPickerCatalog.replaceAliases(editText.text).trim()
                 if (overlay is ComposerOverlayState.Reward && text.isBlank()) {
                     return false
                 }
@@ -4120,7 +4125,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 }
                 return true
             }
-            val text = EmojiPickerCatalog.replaceAliases(editText.text).trim()
+            val text = quickEmote?.trim() ?: EmojiPickerCatalog.replaceAliases(editText.text).trim()
             if (text.equals("/help", ignoreCase = true)) {
                 (requireContext().getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
                     .hideSoftInputFromWindow(editText.windowToken, 0)
@@ -4220,6 +4225,19 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         appendedCount: Int?,
     ) {
         viewModel.reconcileV2ChatUsers(messages, evictedHeadCount, appendedCount)
+        val appended = appendedCount ?: 0
+        if (appended > 0 && isLiveChat()) {
+            val newRows = rows.takeLast(appended.coerceAtMost(rows.size))
+            val pieces = ArrayList<ChatPiece>()
+            newRows.forEach { row -> pieces.addAll(row.pieces) }
+            if (pieces.isNotEmpty()) {
+                val ranking = spamEmoteTracker.record(pieces)
+                _binding?.root?.post {
+                    spamEmoteAdapter?.submitList(ranking)
+                    updateSpamEmoteVisibility()
+                }
+            }
+        }
         if (selectedV2Message != null) {
             val legacyMessages = messages.map(::v2MessageToLegacy)
             messageDialog?.updateV2Messages(legacyMessages, rows)
@@ -4266,6 +4284,56 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 Snackbar.make(currentBinding.root, getString(R.string.chat_send_msg_error, safeMessage), Snackbar.LENGTH_LONG).show()
             }
         }
+        updateComposerButtons()
+    }
+
+    private fun setupSpamEmoteStrip() {
+        val app = requireContext().applicationContext as XtraApp
+        spamEmoteAdapter = SpamEmoteAdapter(app.xtraModule.chatAssetRepository, ::onSpamEmoteClick)
+        binding.spamEmoteStrip.layoutManager = LinearLayoutManager(
+            requireContext(),
+            LinearLayoutManager.HORIZONTAL,
+            false,
+        )
+        binding.spamEmoteStrip.adapter = spamEmoteAdapter
+        viewLifecycleOwner.lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    delay(2_000)
+                    val adapter = spamEmoteAdapter ?: continue
+                    val ranking = spamEmoteTracker.ranking()
+                    if (ranking.isEmpty() && adapter.itemCount == 0) continue
+                    adapter.submitList(ranking)
+                    updateSpamEmoteVisibility()
+                }
+            }
+        }
+    }
+
+    private fun isLiveChat(): Boolean = arguments?.getBoolean(KEY_IS_LIVE) == true
+
+    private fun updateSpamEmoteVisibility() {
+        val currentBinding = _binding ?: return
+        val hasEmotes = (spamEmoteAdapter?.itemCount ?: 0) > 0
+        currentBinding.spamEmoteStrip.isVisible = hasEmotes && messagingEnabled &&
+                currentBinding.messageView.isVisible && chatIdentityPopup?.isShowing != true
+    }
+
+    /** Sends the emote at once, or adds it to the box when sending is not possible right now. */
+    private fun onSpamEmoteClick(emote: SpamEmoteTracker.SpamEmote) {
+        val currentBinding = _binding ?: return
+        val blocked = !messagingEnabled || anonymousModeActive || composerSubmissionInProgress ||
+                moderatorActionInFlight || composerOverlayState != null ||
+                currentBinding.editText.text.isNotBlank()
+        if (!blocked) {
+            sendMessage(quickEmote = emote.name)
+            return
+        }
+        val text = currentBinding.editText.text
+        val separator = if (text.isEmpty() || text.last().isWhitespace()) "" else " "
+        text.append(separator + emote.name)
+        currentBinding.editText.setSelection(currentBinding.editText.length())
+        currentBinding.editText.requestFocus()
         updateComposerButtons()
     }
 
@@ -4813,6 +4881,9 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         backPressedCallback.remove()
         backPressedCallbackAdded = false
         _binding?.recommendationStrip?.adapter = null
+        _binding?.spamEmoteStrip?.adapter = null
+        spamEmoteAdapter = null
+        spamEmoteTracker.clear()
         _binding?.editText?.onPrepareDropDown = null
         _binding?.commandRecommendationStrip?.adapter = null
         commandRecommendationAdapter?.submitList(emptyList())
