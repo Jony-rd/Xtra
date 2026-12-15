@@ -1453,21 +1453,29 @@ open class ChatMessageTextView private constructor(
     }
 
     private fun fallbackInkColor(paintColor: Int): Int {
-        val surfaceColor = com.google.android.material.color.MaterialColors.getColor(
-            this,
-            com.google.android.material.R.attr.colorSurface,
-            Color.BLACK,
-        )
-        val rowBg = boundRow?.background
-        val effectiveBg = when {
-            rowBg == null || rowBg == Color.TRANSPARENT -> surfaceColor
-            Color.alpha(rowBg) >= 200 -> ColorUtils.setAlphaComponent(rowBg, 255)
-            else -> ColorUtils.compositeColors(rowBg, ColorUtils.setAlphaComponent(surfaceColor, 255))
-        }
-        val opaqueBg = ColorUtils.setAlphaComponent(effectiveBg, 255)
-        val opaquePaint = ColorUtils.setAlphaComponent(paintColor, 255)
-        if (ColorUtils.calculateContrast(opaquePaint, opaqueBg) >= 3.0) {
+        val paintAlpha = Color.alpha(paintColor).takeIf { it > 0 } ?: 255
+        val viewBgColor = (background as? android.graphics.drawable.ColorDrawable)?.color
+        val rowBg = viewBgColor ?: boundRow?.background
+        val rowAlpha = rowBg?.let(Color::alpha) ?: 0
+        if (rowBg == null || rowAlpha < 200) {
+            // Transparent/translucent rows (video overlay chat, scrim, custom image background)
+            // cannot trust colorSurface as the backdrop; preserve currentTextColor / light paint.
+            if (Color.alpha(paintColor) == 0) return currentTextColor
+            val currentLum = ColorUtils.calculateLuminance(ColorUtils.setAlphaComponent(currentTextColor, 255))
+            val paintLum = ColorUtils.calculateLuminance(ColorUtils.setAlphaComponent(paintColor, 255))
+            if (currentLum >= 0.35 && paintLum < 0.25) {
+                return ColorUtils.setAlphaComponent(currentTextColor, paintAlpha)
+            }
             return paintColor
+        }
+        val opaqueBg = ColorUtils.setAlphaComponent(rowBg, 255)
+        val opaquePaint = ColorUtils.setAlphaComponent(paintColor, 255)
+        if (Color.alpha(paintColor) > 0 && ColorUtils.calculateContrast(opaquePaint, opaqueBg) >= 3.0) {
+            return paintColor
+        }
+        val opaqueCurrent = ColorUtils.setAlphaComponent(currentTextColor, 255)
+        if (ColorUtils.calculateContrast(opaqueCurrent, opaqueBg) >= 3.0) {
+            return ColorUtils.setAlphaComponent(opaqueCurrent, paintAlpha)
         }
         val onSurface = com.google.android.material.color.MaterialColors.getColor(
             this,
@@ -1476,10 +1484,10 @@ open class ChatMessageTextView private constructor(
         )
         val opaqueOnSurface = ColorUtils.setAlphaComponent(onSurface, 255)
         if (ColorUtils.calculateContrast(opaqueOnSurface, opaqueBg) >= 3.0) {
-            return ColorUtils.setAlphaComponent(opaqueOnSurface, Color.alpha(paintColor))
+            return ColorUtils.setAlphaComponent(opaqueOnSurface, paintAlpha)
         }
         val safeInk = if (ColorUtils.calculateLuminance(opaqueBg) < 0.5) Color.WHITE else 0xFF1C1B1F.toInt()
-        return ColorUtils.setAlphaComponent(safeInk, Color.alpha(paintColor))
+        return ColorUtils.setAlphaComponent(safeInk, paintAlpha)
     }
 
     private fun rebindResolvedAssetDimensions(): Boolean {
@@ -2043,6 +2051,6 @@ private class ChatAssetSpan(
     }
 
     private companion object {
-        const val PENDING_FALLBACK_ALPHA = 0.62f
+        const val PENDING_FALLBACK_ALPHA = 0.85f
     }
 }

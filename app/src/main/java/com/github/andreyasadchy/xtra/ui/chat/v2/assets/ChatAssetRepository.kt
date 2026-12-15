@@ -35,7 +35,7 @@ class ChatAssetRepository(
     private val isPriorityAsset: (ChatAssetKey) -> Boolean = { false },
     private val maxPriorityEntries: Int = 512,
     private val maxConcurrentPriorityLoads: Int = 6,
-    private val maxConcurrentPrefetchLoads: Int = 6,
+    private val maxConcurrentPrefetchLoads: Int = 12,
 ) {
     private val repositoryJob: Job? = scope.coroutineContext[Job]
     private val states = LinkedHashMap<ChatAssetKey, ChatAssetState>(maxEntries, .75f, true)
@@ -50,6 +50,7 @@ class ChatAssetRepository(
     private val priorityLoadPermits = Semaphore(maxConcurrentPriorityLoads.coerceAtLeast(1))
     private val prefetchLoadPermits = Semaphore(maxConcurrentPrefetchLoads.coerceAtLeast(1))
     private val queuedPrefetch = LinkedHashSet<ChatAssetKey>()
+    private val prefetchWaitingJobs = HashSet<ChatAssetKey>()
     private val _changes = MutableStateFlow<ChatAssetKey?>(null)
     val changes: StateFlow<ChatAssetKey?> = _changes.asStateFlow()
 
@@ -159,14 +160,21 @@ class ChatAssetRepository(
     }
 
     fun observe(key: ChatAssetKey, listener: () -> Unit) {
+        var canceledPrefetchJob: Job? = null
         val readyImage = synchronized(this) {
             val store = storeFor(key)
             listeners.getOrPut(key) { LinkedHashSet() }.add(listener)
+            queuedPrefetch.remove(key)
+            if (prefetchWaitingJobs.remove(key) && key !in activeLoads) {
+                canceledPrefetchJob = loadJobs.remove(key)
+                if (store[key] is ChatAssetState.Loading) store[key] = ChatAssetState.Missing
+            }
             if (store[key] == null) store[key] = ChatAssetState.Missing
             trimCacheLocked()
             updateDiagnosticsLocked()
             (store[key] as? ChatAssetState.Ready)?.image
         }
+        canceledPrefetchJob?.cancel()
         readyImage?.intrinsicDimensions()?.let { dimensions ->
             ChatAssetDimensionsResolver.recordDecoded(key, dimensions.width, dimensions.height)
         }
@@ -185,6 +193,7 @@ class ChatAssetRepository(
                 // batched publication is being applied. Keep already-started loads and priority badge
                 // downloads alive so they complete once and cover all upcoming rows.
                 if (key !in activeLoads && !isPriorityAsset(key)) {
+                    prefetchWaitingJobs.remove(key)
                     loadJob = loadJobs.remove(key)
                     if (store[key] is ChatAssetState.Loading) store.remove(key)
                 }
@@ -241,15 +250,21 @@ class ChatAssetRepository(
                             else -> loadPermits
                         }
                         val loaded = if (isPrefetchOnly) {
-                            prefetchLoadPermits.withPermit {
-                                permitPool.withPermit {
-                                    synchronized(this@ChatAssetRepository) { activeLoads += key }
-                                    try {
-                                        loader.load(key)
-                                    } finally {
-                                        synchronized(this@ChatAssetRepository) { activeLoads -= key }
+                            synchronized(this@ChatAssetRepository) { prefetchWaitingJobs += key }
+                            try {
+                                prefetchLoadPermits.withPermit {
+                                    synchronized(this@ChatAssetRepository) { prefetchWaitingJobs -= key }
+                                    permitPool.withPermit {
+                                        synchronized(this@ChatAssetRepository) { activeLoads += key }
+                                        try {
+                                            loader.load(key)
+                                        } finally {
+                                            synchronized(this@ChatAssetRepository) { activeLoads -= key }
+                                        }
                                     }
                                 }
+                            } finally {
+                                synchronized(this@ChatAssetRepository) { prefetchWaitingJobs -= key }
                             }
                         } else {
                             permitPool.withPermit {
@@ -326,6 +341,7 @@ class ChatAssetRepository(
                 } finally {
                     synchronized(this@ChatAssetRepository) {
                         if (loadJobs[key] === currentJob) {
+                            prefetchWaitingJobs.remove(key)
                             loadJobs.remove(key)
                             updateDiagnosticsLocked()
                         }
@@ -376,11 +392,11 @@ class ChatAssetRepository(
     }
 
     private fun retryDelay(attempt: Int): Long = when (attempt) {
-        1 -> 500L
-        2 -> 1_500L
-        3 -> 4_000L
-        4 -> 10_000L
-        else -> 30_000L
+        1 -> 1_000L
+        2 -> 3_000L
+        3 -> 10_000L
+        4 -> 30_000L
+        else -> 60_000L
     }
 
     private fun trimCacheLocked() {

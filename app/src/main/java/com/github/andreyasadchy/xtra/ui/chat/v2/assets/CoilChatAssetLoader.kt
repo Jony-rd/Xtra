@@ -176,7 +176,7 @@ class CoilChatAssetLoader(
         const val ASSET_URI_PREFIX = "file:///android_asset/"
         const val BUNDLED_CACHE_ENTRIES = 384
         const val BUNDLED_DECODE_THREADS = 3
-        const val ASSET_LOAD_TIMEOUT_MS = 6_000L
+        const val ASSET_LOAD_TIMEOUT_MS = 4_000L
         val SEVENTV_SIZE_REGEX = Regex("""(/(?:2x|3x|4x))(\.(?:webp|gif|png|avif)(?:\?.*)?)$""", RegexOption.IGNORE_CASE)
         val BTTV_SIZE_REGEX = Regex("""(/(?:2x|3x))(\.webp(?:\?.*)?|(?:\?.*)?)$""", RegexOption.IGNORE_CASE)
         val TWITCH_SIZE_REGEX = Regex("""(/(?:2\.0|3\.0))(\?.*)?$""", RegexOption.IGNORE_CASE)

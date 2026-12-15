@@ -895,12 +895,13 @@ class XtraModule(private val application: Application) {
             scope = (application as XtraApp).applicationScope,
             loader = chatAssetLoader,
             maxEntries = 1536,
-            maxConcurrentLoads = 20,
+            maxConcurrentLoads = 24,
             isBulkAsset = { key -> Twemoji.isAsset(key) },
-            maxQueuedPrefetch = 64,
+            maxQueuedPrefetch = 128,
             isPriorityAsset = { key -> isPriorityBadgeAsset(key.value) },
             maxPriorityEntries = 512,
             maxConcurrentPriorityLoads = 6,
+            maxConcurrentPrefetchLoads = 12,
         )
     }
 
