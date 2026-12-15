@@ -3,16 +3,16 @@ package com.github.andreyasadchy.xtra.ui.chat
 import com.github.andreyasadchy.xtra.ui.chat.v2.presentation.ChatPiece
 
 /**
- * Counts emote uses from the messages that just arrived and keeps active emotes in stable slots.
+ * Counts emote uses from recent messages and tracks up to [maxEmotes] active slots.
  *
- * Emotes stay in their current slot once shown so buttons do not constantly swap places under the
- * user's thumb. When an emote expires, remaining emotes slide left without overtaking each other,
- * and a strong new wave only replaces the weakest slot after a hold window and clear lead.
+ * Emotes stay in their current slot once shown so buttons do not play musical chairs on ties.
+ * When a new emote clearly beats an active slot, it swaps into that slot in-place (triggering the
+ * UI's 1-second dim cooldown on that single slot) so new spam appears right away.
  */
 class SpamEmoteTracker(
-    private val windowMs: Long = 30_000L,
-    private val minUses: Int = 5,
-    private val maxEmotes: Int = 8,
+    private val windowMs: Long = 12_000L,
+    private val minUses: Int = 3,
+    maxEmotes: Int = 8,
 ) {
     data class SpamEmote(
         val name: String,
@@ -20,15 +20,21 @@ class SpamEmoteTracker(
         val count: Int,
     )
 
+    private var maxEmotes: Int = maxEmotes.coerceAtLeast(1)
     private val uses = HashMap<String, ArrayDeque<Long>>()
     private val keys = HashMap<String, String>()
     private val slots = ArrayList<String>()
     private val slotEnteredAtMs = HashMap<String, Long>()
-    private var lastSlotSwapAtMs = 0L
 
-    /** Adds every emote of the given row pieces and returns the current stable slots. */
     @Synchronized
-    fun record(pieces: List<ChatPiece>, nowMs: Long = System.currentTimeMillis()): List<SpamEmote> {
+    fun setMaxEmotes(limit: Int, nowMs: Long = System.currentTimeMillis()): List<SpamEmote> {
+        maxEmotes = limit.coerceAtLeast(1)
+        return ranking(nowMs)
+    }
+
+    /** Adds every emote of the given row pieces without pruning yet (useful for initial seed). */
+    @Synchronized
+    fun addPieces(pieces: List<ChatPiece>, messageTimeMs: Long) {
         pieces.forEach { piece ->
             if (piece !is ChatPiece.Emote) return@forEach
             val name = piece.fallback.trim()
@@ -36,8 +42,14 @@ class SpamEmoteTracker(
             val key = piece.asset.key.value.ifBlank { piece.interaction?.url.orEmpty() }
             if (key.isBlank()) return@forEach
             keys[name] = key
-            uses.getOrPut(name) { ArrayDeque() }.addLast(nowMs)
+            uses.getOrPut(name) { ArrayDeque() }.addLast(messageTimeMs)
         }
+    }
+
+    /** Adds every emote of the given row pieces and returns the current active slots. */
+    @Synchronized
+    fun record(pieces: List<ChatPiece>, nowMs: Long = System.currentTimeMillis()): List<SpamEmote> {
+        addPieces(pieces, nowMs)
         return ranking(nowMs)
     }
 
@@ -56,6 +68,26 @@ class SpamEmoteTracker(
             }
         }
 
+        // If maxEmotes shrunk (e.g. portrait 8 -> landscape 4), keep the highest-count surviving slots
+        // in their relative left-to-right order.
+        while (slots.size > maxEmotes) {
+            var dropIdx = 0
+            var weakestCount = Int.MAX_VALUE
+            var oldestEntered = Long.MAX_VALUE
+            for (idx in slots.indices) {
+                val name = slots[idx]
+                val count = uses[name]?.size ?: 0
+                val entered = slotEnteredAtMs[name] ?: 0L
+                if (count < weakestCount || (count == weakestCount && entered < oldestEntered)) {
+                    weakestCount = count
+                    oldestEntered = entered
+                    dropIdx = idx
+                }
+            }
+            val dropped = slots.removeAt(dropIdx)
+            slotEnteredAtMs.remove(dropped)
+        }
+
         val candidates = uses.entries
             .asSequence()
             .filter { entry ->
@@ -65,6 +97,7 @@ class SpamEmoteTracker(
             }
             .sortedWith(
                 compareByDescending<Map.Entry<String, ArrayDeque<Long>>> { it.value.size }
+                    .thenByDescending { it.value.lastOrNull() ?: 0L }
                     .thenBy { it.key },
             )
             .toList()
@@ -76,7 +109,8 @@ class SpamEmoteTracker(
             slotEnteredAtMs[nextName] = nowMs
         }
 
-        if (slots.size == maxEmotes && candidateIndex < candidates.size && nowMs - lastSlotSwapAtMs >= SWAP_COOLDOWN_MS) {
+        // Replace weakest visible slots in-place when a new spammed emote clearly beats them.
+        while (slots.size == maxEmotes && candidateIndex < candidates.size) {
             val challenger = candidates[candidateIndex]
             val challengerCount = challenger.value.size
             var replaceIdx = -1
@@ -85,22 +119,21 @@ class SpamEmoteTracker(
             for (idx in slots.indices) {
                 val slotName = slots[idx]
                 val enteredAt = slotEnteredAtMs[slotName] ?: 0L
-                if (nowMs - enteredAt < MIN_SLOT_HOLD_MS) continue
                 val slotCount = uses[slotName]?.size ?: 0
-                if (slotCount + SWAP_MARGIN > challengerCount) continue
+                val requiredLead = if (nowMs - enteredAt < MIN_SLOT_HOLD_MS) 2 else 1
+                if (challengerCount < slotCount + requiredLead) continue
                 if (slotCount < weakestCount || (slotCount == weakestCount && enteredAt < oldestEntered)) {
                     weakestCount = slotCount
                     oldestEntered = enteredAt
                     replaceIdx = idx
                 }
             }
-            if (replaceIdx >= 0) {
-                val evictedName = slots[replaceIdx]
-                slotEnteredAtMs.remove(evictedName)
-                slots[replaceIdx] = challenger.key
-                slotEnteredAtMs[challenger.key] = nowMs
-                lastSlotSwapAtMs = nowMs
-            }
+            if (replaceIdx < 0) break
+            val evictedName = slots[replaceIdx]
+            slotEnteredAtMs.remove(evictedName)
+            slots[replaceIdx] = challenger.key
+            slotEnteredAtMs[challenger.key] = nowMs
+            candidateIndex++
         }
 
         return slots.mapNotNull { name ->
@@ -116,7 +149,6 @@ class SpamEmoteTracker(
         keys.clear()
         slots.clear()
         slotEnteredAtMs.clear()
-        lastSlotSwapAtMs = 0L
     }
 
     private fun prune(times: ArrayDeque<Long>, nowMs: Long) {
@@ -124,8 +156,6 @@ class SpamEmoteTracker(
     }
 
     private companion object {
-        const val MIN_SLOT_HOLD_MS = 5_000L
-        const val SWAP_COOLDOWN_MS = 2_000L
-        const val SWAP_MARGIN = 3
+        const val MIN_SLOT_HOLD_MS = 1_500L
     }
 }

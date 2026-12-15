@@ -587,7 +587,12 @@ class ChatV2RendererController(
                 uiChanged = uiChanged,
             )
             if (uiChanged) {
-                onPublicationChanged(latestMessages, latestRows, delta?.evictedCount, delta?.messages?.size)
+                onPublicationChanged(
+                    latestMessages,
+                    latestRows,
+                    delta?.evictedCount ?: appendInfo?.evictedCount,
+                    delta?.messages?.size ?: appendInfo?.appendedCount ?: appendedCount.takeIf { it > 0 },
+                )
                 // Apply incoming rows during drags and flings too. The viewport owns
                 // auto-follow; range notifications preserve the user's visible rows.
                 val appliedIncrementally = if (delta != null) {

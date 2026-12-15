@@ -334,6 +334,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
     private var spamStripMaxVisibleSlots = 8
     private var spamStripTileSizePx = 0
     private var spamStripGapPx = 0
+    private var spamEmoteSeeded = false
     private var userRecommendationAdapter: ChatUserRecommendationAdapter? = null
     private var commandRecommendationAdapter: ChatCommandSuggestionAdapter? = null
     private var emoteAutocompleteEnabled = true
@@ -4233,14 +4234,33 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
     ) {
         viewModel.reconcileV2ChatUsers(messages, evictedHeadCount, appendedCount)
         val appended = appendedCount ?: 0
-        if (appended > 0 && isLiveChat()) {
-            val newRows = rows.takeLast(appended.coerceAtMost(rows.size))
-            val pieces = ArrayList<ChatPiece>()
-            newRows.forEach { row -> pieces.addAll(row.pieces) }
-            if (pieces.isNotEmpty()) {
-                val ranking = spamEmoteTracker.record(pieces)
-                _binding?.root?.post {
-                    refreshSpamEmoteStrip(ranking)
+        if (isLiveChat()) {
+            if (appended > 0) {
+                spamEmoteSeeded = true
+                val newRows = rows.takeLast(appended.coerceAtMost(rows.size))
+                val pieces = ArrayList<ChatPiece>()
+                newRows.forEach { row -> pieces.addAll(row.pieces) }
+                if (pieces.isNotEmpty()) {
+                    val ranking = spamEmoteTracker.record(pieces)
+                    _binding?.root?.post {
+                        refreshSpamEmoteStrip(ranking)
+                    }
+                }
+            } else if (!spamEmoteSeeded && rows.isNotEmpty() && messages.size == rows.size) {
+                spamEmoteSeeded = true
+                val nowMs = System.currentTimeMillis()
+                val startIdx = (rows.size - 30).coerceAtLeast(0)
+                for (index in startIdx until rows.size) {
+                    val msgTime = messages[index].timestampMs
+                    if (nowMs - msgTime <= 12_000L) {
+                        spamEmoteTracker.addPieces(rows[index].pieces, msgTime)
+                    }
+                }
+                val ranking = spamEmoteTracker.ranking(nowMs)
+                if (ranking.isNotEmpty()) {
+                    _binding?.root?.post {
+                        refreshSpamEmoteStrip(ranking)
+                    }
                 }
             }
         }
@@ -4393,6 +4413,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         spamStripMaxVisibleSlots = maxSlots
         spamStripGapPx = gapPx
         spamStripTileSizePx = tilePx
+        spamEmoteTracker.setMaxEmotes(maxSlots)
 
         val targetHeightPx = tilePx + verticalPadPx * 2
         strip.layoutParams?.let { lp ->
@@ -4403,8 +4424,11 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         }
         spamEmoteAdapter?.setTileSizePx(tilePx)
         if (gapChanged) strip.invalidateItemDecorations()
-        if (slotsChanged && (spamEmoteAdapter?.itemCount ?: 0) > 0) {
-            refreshSpamEmoteStrip(spamEmoteTracker.ranking(), force = true)
+        if (slotsChanged) {
+            val ranking = spamEmoteTracker.ranking()
+            if (ranking.isNotEmpty() || (spamEmoteAdapter?.itemCount ?: 0) > 0) {
+                refreshSpamEmoteStrip(ranking, force = true)
+            }
         }
     }
 
@@ -5011,6 +5035,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         spamStripMaxVisibleSlots = 8
         spamStripTileSizePx = 0
         spamStripGapPx = 0
+        spamEmoteSeeded = false
         _binding?.editText?.onPrepareDropDown = null
         _binding?.commandRecommendationStrip?.adapter = null
         commandRecommendationAdapter?.submitList(emptyList())
