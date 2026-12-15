@@ -326,6 +326,12 @@ class MultiviewViewModel(
         update(_state.value.copy(chatVisible = visible, chatIdentity = identity))
     }
 
+    fun toggleChatSide() {
+        val next = !_state.value.chatOnLeft
+        applicationContext.prefs().edit().putBoolean(C.MULTIVIEW_CHAT_ON_LEFT, next).apply()
+        update(_state.value.copy(chatOnLeft = next))
+    }
+
     fun setQualityMode(mode: MultiviewQualityMode) {
         applicationContext.prefs().edit().putString(C.MULTIVIEW_QUALITY_MODE, mode.name).apply()
         update(_state.value.copy(qualityMode = mode))
@@ -830,8 +836,9 @@ class MultiviewViewModel(
         val preferences = applicationContext.prefs()
         val persisted = MultiviewSessionStore.decode(preferences.getString(C.MULTIVIEW_SESSION, null))
         val streams = savedStateHandle.get<ArrayList<Stream>>(KEY_STREAMS)?.toList().orEmpty()
+        val chatOnLeft = preferences.getBoolean(C.MULTIVIEW_CHAT_ON_LEFT, false)
         if (streams.isEmpty() && persisted != null) {
-            return persisted.withAudioDefaults(preferences)
+            return persisted.copy(chatOnLeft = chatOnLeft).withAudioDefaults(preferences)
         }
         val fillVideo = savedStateHandle.get<Boolean>(KEY_FILL) ?: preferences.getBoolean(C.MULTIVIEW_FILL, false)
         val qualityMode = savedStateHandle.get<String>(KEY_QUALITY_MODE)
@@ -854,6 +861,7 @@ class MultiviewViewModel(
             qualityMode = qualityMode,
             qualityOverrides = (savedStateHandle.get<HashMap<String, String>>(KEY_OVERRIDES) ?: hashMapOf()).toMap(),
             audioVolumes = (savedStateHandle.get<HashMap<String, Float>>(KEY_AUDIO_VOLUMES) ?: hashMapOf()).toMap(),
+            chatOnLeft = chatOnLeft,
         ).withAudioDefaults(preferences)
     }
 

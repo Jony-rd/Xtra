@@ -1,0 +1,55 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="56dp"
+    android:viewportWidth="24"
+    android:viewportHeight="56">
+    <!-- Outer full-height cyber blade (rounded on left toolbar edge) -->
+    <path
+        android:fillColor="#13192E"
+        android:pathData="M11,2 L20,2 Q23,2 23,5 L23,51 Q23,54 20,54 L11,54 Q1,54 1,44 L1,12 Q1,2 11,2 Z" />
+    <!-- Subtle inner tech sheen on upper half -->
+    <path
+        android:fillColor="#1B2545"
+        android:pathData="M11,2 L20,2 Q23,2 23,5 L23,24 L1,20 L1,12 Q1,2 11,2 Z" />
+    <!-- Neon cyan rim border -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#00F5D4"
+        android:strokeWidth="1.4"
+        android:pathData="M11,2.2 L20,2.2 Q22.6,2.2 22.6,5 L22.6,51 Q22.6,53.8 20,53.8 L11,53.8 Q1.4,53.8 1.4,44 L1.4,12 Q1.4,2.2 11,2.2 Z" />
+    <!-- Top and bottom cyber circuit notches -->
+    <path
+        android:fillColor="#00F5D4"
+        android:pathData="M6,5.5 h8 v1.5 h-8 z M6,49 h8 v1.5 h-8 z" />
+    <!-- Docked LEFT chat pane frame -->
+    <path
+        android:fillColor="#0A3A44"
+        android:strokeColor="#00F5D4"
+        android:strokeWidth="1.2"
+        android:pathData="M4.2,13.5 L10.2,13.5 Q11,13.5 11,14.3 L11,41.7 Q11,42.5 10.2,42.5 L4.2,42.5 Q3.4,42.5 3.4,41.7 L3.4,14.3 Q3.4,13.5 4.2,13.5 Z" />
+    <!-- Glowing chat lines inside left pane -->
+    <path
+        android:fillColor="#A5FFF3"
+        android:pathData="M5,19 h4.4 v2 h-4.4 z" />
+    <path
+        android:fillColor="#00F5D4"
+        android:pathData="M5,24.5 h3.4 v2 h-3.4 z M5,30 h4.4 v2 h-4.4 z" />
+    <path
+        android:fillColor="#00BFA5"
+        android:pathData="M5,35.5 h3 v2 h-3 z" />
+    <!-- Double warp chevron pointing LEFT -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#00F5D4"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M17.2,23 L13.4,28 L17.2,33" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#A5FFF3"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M20.4,24.5 L17.4,28 L20.4,31.5" />
+</vector>

@@ -11,6 +11,7 @@
     <string name="multiview_audio">Audio: %s</string>
     <string name="multiview_audio_multiple">Audio: %d streams</string>
     <string name="multiview_chat">Chat</string>
+    <string name="multiview_flip_chat_side">Flip chat side</string>
     <string name="multiview_hide_chat">Hide chat</string>
     <string name="multiview_close">Done</string>
     <string name="multiview_remove_stream">Remove stream</string>

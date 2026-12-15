@@ -317,6 +317,7 @@ object C {
     const val PLAYER_PROXY_URL = "player_proxy_url"
     const val PLAYER_STREAM_HEADERS = "player_stream_headers"
     const val MULTIVIEW_FILL = "multiview_fill_video"
+    const val MULTIVIEW_CHAT_ON_LEFT = "multiview_chat_on_left"
     const val MULTIVIEW_QUALITY_MODE = "multiview_quality_mode"
     const val MULTIVIEW_SESSION = "multiview_session"
     const val MULTIVIEW_RAIDS = "multiview_raids"

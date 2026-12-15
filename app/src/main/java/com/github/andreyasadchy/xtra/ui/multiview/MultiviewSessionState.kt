@@ -16,6 +16,7 @@ data class MultiviewSessionState(
     val qualityMode: MultiviewQualityMode = MultiviewQualityMode.AUTO,
     val qualityOverrides: Map<String, String> = emptyMap(),
     val audioVolumes: Map<String, Float> = emptyMap(),
+    val chatOnLeft: Boolean = false,
 ) {
     val identities: List<String>
         get() = streams.mapNotNull(MultiviewSessionReducer::stableIdentity)
