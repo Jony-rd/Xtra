@@ -329,11 +329,6 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
     private var recommendationAdapter: EmoteRecommendationAdapter? = null
     private var spamEmoteAdapter: SpamEmoteAdapter? = null
     private val spamEmoteTracker = SpamEmoteTracker()
-    private var spamStripTouchActive = false
-    private var spamStripHoldUntilElapsedMs = 0L
-    private var spamStripMaxVisibleSlots = 8
-    private var spamStripTileSizePx = 0
-    private var spamStripGapPx = 0
     private var userRecommendationAdapter: ChatUserRecommendationAdapter? = null
     private var commandRecommendationAdapter: ChatCommandSuggestionAdapter? = null
     private var emoteAutocompleteEnabled = true
@@ -2686,7 +2681,6 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
             binding.emoteMenu.visibility = View.GONE
             notifyHostEmoteMenuVisibility(false)
         }
-        updateSpamEmoteVisibility()
         refreshBackPressedCallback()
     }
 
@@ -2920,7 +2914,6 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 emoteRecommendationsEnabled &&
                 currentRecommendations.isNotEmpty() &&
                 visible
-        updateSpamEmoteVisibility()
     }
 
     private fun resetMessageComposerAction() {
@@ -4240,7 +4233,8 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
             if (pieces.isNotEmpty()) {
                 val ranking = spamEmoteTracker.record(pieces)
                 _binding?.root?.post {
-                    refreshSpamEmoteStrip(ranking)
+                    spamEmoteAdapter?.submitList(ranking)
+                    updateSpamEmoteVisibility()
                 }
             }
         }
@@ -4296,129 +4290,23 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
     private fun setupSpamEmoteStrip() {
         val app = requireContext().applicationContext as XtraApp
         spamEmoteAdapter = SpamEmoteAdapter(app.xtraModule.chatAssetRepository, ::onSpamEmoteClick)
-        val strip = binding.spamEmoteStrip
-        strip.itemAnimator = null
-        strip.layoutManager = LinearLayoutManager(
+        binding.spamEmoteStrip.layoutManager = LinearLayoutManager(
             requireContext(),
             LinearLayoutManager.HORIZONTAL,
             false,
         )
-        strip.adapter = spamEmoteAdapter
-        strip.addItemDecoration(object : RecyclerView.ItemDecoration() {
-            override fun getItemOffsets(
-                outRect: android.graphics.Rect,
-                view: View,
-                parent: RecyclerView,
-                state: RecyclerView.State,
-            ) {
-                val pos = parent.getChildAdapterPosition(view)
-                val count = parent.adapter?.itemCount ?: 0
-                val gap = if (pos != RecyclerView.NO_POSITION && pos < count - 1) spamStripGapPx else 0
-                if (parent.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
-                    outRect.left = gap
-                    outRect.right = 0
-                } else {
-                    outRect.left = 0
-                    outRect.right = gap
-                }
-            }
-        })
-        strip.addOnItemTouchListener(object : RecyclerView.OnItemTouchListener {
-            override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
-                when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> spamStripTouchActive = true
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        spamStripTouchActive = false
-                        spamStripHoldUntilElapsedMs =
-                            SystemClock.elapsedRealtime() + SPAM_STRIP_INTERACTION_HOLD_MS
-                    }
-                }
-                return false
-            }
-
-            override fun onTouchEvent(rv: RecyclerView, e: MotionEvent) = Unit
-            override fun onRequestDisallowInterceptTouchEvent(disallowIntercept: Boolean) = Unit
-        })
-        val resizeListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            updateSpamEmoteStripSizing()
-        }
-        strip.addOnLayoutChangeListener(resizeListener)
-        binding.chatContentColumn.addOnLayoutChangeListener(resizeListener)
-        updateSpamEmoteStripSizing()
+        binding.spamEmoteStrip.adapter = spamEmoteAdapter
         viewLifecycleOwner.lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (true) {
-                    delay(1_000)
+                    delay(2_000)
                     val adapter = spamEmoteAdapter ?: continue
                     val ranking = spamEmoteTracker.ranking()
                     if (ranking.isEmpty() && adapter.itemCount == 0) continue
-                    refreshSpamEmoteStrip(ranking)
+                    adapter.submitList(ranking)
+                    updateSpamEmoteVisibility()
                 }
             }
-        }
-    }
-
-    private fun updateSpamEmoteStripSizing() {
-        val currentBinding = _binding ?: return
-        val strip = currentBinding.spamEmoteStrip
-        val totalWidthPx = strip.width.takeIf { it > 0 } ?: currentBinding.chatContentColumn.width
-        if (totalWidthPx <= 0) return
-        val density = resources.displayMetrics.density
-        val sidePadPx = (4f * density).roundToInt()
-        val verticalPadPx = (2f * density).roundToInt()
-        val innerWidthPx = (totalWidthPx - sidePadPx * 2).coerceAtLeast(1)
-        val innerWidthDp = innerWidthPx / density
-
-        val maxSlots: Int
-        val gapPx: Int
-        val tilePx: Int
-        if (innerWidthDp < 250f) {
-            maxSlots = if (innerWidthDp >= 210f) 4 else 3
-            gapPx = (6f * density).roundToInt()
-            tilePx = ((innerWidthPx - (maxSlots - 1) * gapPx) / maxSlots)
-                .coerceIn((44f * density).roundToInt(), (48f * density).roundToInt())
-        } else {
-            maxSlots = 8
-            gapPx = (4f * density).roundToInt()
-            tilePx = ((innerWidthPx - (maxSlots - 1) * gapPx) / maxSlots)
-                .coerceIn((40f * density).roundToInt(), (50f * density).roundToInt())
-        }
-
-        val slotsChanged = spamStripMaxVisibleSlots != maxSlots
-        val gapChanged = spamStripGapPx != gapPx
-        val tileChanged = spamStripTileSizePx != tilePx
-        if (!slotsChanged && !gapChanged && !tileChanged) return
-
-        spamStripMaxVisibleSlots = maxSlots
-        spamStripGapPx = gapPx
-        spamStripTileSizePx = tilePx
-
-        val targetHeightPx = tilePx + verticalPadPx * 2
-        strip.layoutParams?.let { lp ->
-            if (lp.height != targetHeightPx) {
-                lp.height = targetHeightPx
-                strip.layoutParams = lp
-            }
-        }
-        spamEmoteAdapter?.setTileSizePx(tilePx)
-        if (gapChanged) strip.invalidateItemDecorations()
-        if (slotsChanged && (spamEmoteAdapter?.itemCount ?: 0) > 0) {
-            refreshSpamEmoteStrip(spamEmoteTracker.ranking(), force = true)
-        }
-    }
-
-    private fun isSpamStripFrozen(): Boolean =
-        spamStripTouchActive || SystemClock.elapsedRealtime() < spamStripHoldUntilElapsedMs
-
-    private fun refreshSpamEmoteStrip(
-        fullRanking: List<SpamEmoteTracker.SpamEmote>,
-        force: Boolean = false,
-    ) {
-        val adapter = spamEmoteAdapter ?: return
-        if (!force && isSpamStripFrozen()) return
-        val visible = fullRanking.take(spamStripMaxVisibleSlots)
-        adapter.submitList(visible) {
-            updateSpamEmoteVisibility()
         }
     }
 
@@ -4427,29 +4315,17 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
     private fun updateSpamEmoteVisibility() {
         val currentBinding = _binding ?: return
         val hasEmotes = (spamEmoteAdapter?.itemCount ?: 0) > 0
-        val suggestionStripOpen = currentBinding.recommendationStrip.isVisible ||
-            currentBinding.userRecommendationStrip.isVisible ||
-            currentBinding.commandRecommendationStrip.isVisible
-        currentBinding.spamEmoteStrip.isVisible = hasEmotes &&
-            messagingEnabled &&
-            currentBinding.messageView.isVisible &&
-            !currentBinding.emoteMenu.isVisible &&
-            !suggestionStripOpen &&
-            chatIdentityPopup?.isShowing != true
+        currentBinding.spamEmoteStrip.isVisible = hasEmotes && messagingEnabled &&
+                currentBinding.messageView.isVisible && chatIdentityPopup?.isShowing != true
     }
 
-    /**
-     * Sends the emote at once when tapped cleanly; puts it in the message box instead if the user
-     * already has draft text, sending is blocked, or that exact slot just swapped (<900ms ago).
-     */
-    private fun onSpamEmoteClick(emote: SpamEmoteTracker.SpamEmote, recentlyChanged: Boolean) {
+    /** Sends the emote at once, or adds it to the box when sending is not possible right now. */
+    private fun onSpamEmoteClick(emote: SpamEmoteTracker.SpamEmote) {
         val currentBinding = _binding ?: return
-        spamStripTouchActive = false
-        spamStripHoldUntilElapsedMs = SystemClock.elapsedRealtime() + SPAM_STRIP_INTERACTION_HOLD_MS
         val blocked = !messagingEnabled || anonymousModeActive || composerSubmissionInProgress ||
                 moderatorActionInFlight || composerOverlayState != null ||
                 currentBinding.editText.text.isNotBlank()
-        if (!blocked && !recentlyChanged) {
+        if (!blocked) {
             sendMessage(quickEmote = emote.name)
             return
         }
@@ -5008,11 +4884,6 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         _binding?.spamEmoteStrip?.adapter = null
         spamEmoteAdapter = null
         spamEmoteTracker.clear()
-        spamStripTouchActive = false
-        spamStripHoldUntilElapsedMs = 0L
-        spamStripMaxVisibleSlots = 8
-        spamStripTileSizePx = 0
-        spamStripGapPx = 0
         _binding?.editText?.onPrepareDropDown = null
         _binding?.commandRecommendationStrip?.adapter = null
         commandRecommendationAdapter?.submitList(emptyList())
@@ -5217,7 +5088,6 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         private const val KEY_PINNED_EXPANSION_CHANGED_BY_USER = "pinnedExpansionChangedByUser"
         private const val KEY_DROP_CALLOUT_MINIMIZED = "dropCalloutMinimized"
         private const val COMPACT_OVERLAY_VIEWPORT_HEIGHT_DP = 640f
-        private const val SPAM_STRIP_INTERACTION_HOLD_MS = 1_500L
         private const val KEY_V2_FOLLOW_MODE = "chatV2FollowMode"
         private const val KEY_V2_NEW_MESSAGE_COUNT = "chatV2NewMessageCount"
         private const val KEY_V2_ANCHOR_ID = "chatV2AnchorId"
