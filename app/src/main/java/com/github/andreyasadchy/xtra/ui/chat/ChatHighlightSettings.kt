@@ -4,12 +4,14 @@ import android.content.Context
 import android.graphics.Color
 import com.github.andreyasadchy.xtra.model.chat.ChatMessage as LegacyChatMessage
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatMessage
+import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatMessageKind
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatSegment
 import com.github.andreyasadchy.xtra.util.C
 import com.github.andreyasadchy.xtra.util.prefs
 import com.github.andreyasadchy.xtra.util.tokenPrefs
 
 internal const val DEFAULT_CHAT_HIGHLIGHT_COLOR: Int = 0x80680E0E.toInt()
+internal const val DEFAULT_SELF_MESSAGE_HIGHLIGHT_COLOR: Int = 0x7A7C3AED.toInt()
 
 private val CHAT_HIGHLIGHT_COLOR_PATTERN = Regex("#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
 private val CHAT_HIGHLIGHT_URL_PATTERN = Regex(
@@ -44,6 +46,8 @@ data class ChatHighlightSettings(
     val highlightMentions: Boolean = true,
     val matchMentionsWithoutAt: Boolean = true,
     val color: Int = DEFAULT_CHAT_HIGHLIGHT_COLOR,
+    val highlightSelfMessages: Boolean = true,
+    val selfMessageColor: Int = DEFAULT_SELF_MESSAGE_HIGHLIGHT_COLOR,
     val viewerId: String? = null,
     val viewerLogin: String? = null,
 ) {
@@ -131,4 +135,15 @@ internal fun shouldHighlightV2ChatMessage(
         .filterIsInstance<ChatSegment.Text>()
         .any { containsChatViewerMention(it.text, settings.mentionMatcher) }
     return reply || structuredMention || textMention
+}
+
+
+internal fun shouldHighlightSelfV2ChatMessage(
+    message: ChatMessage,
+    settings: ChatHighlightSettings,
+): Boolean {
+    if (!settings.highlightSelfMessages) return false
+    if (message.kind != ChatMessageKind.CHAT && message.kind != ChatMessageKind.ACTION) return false
+    if (settings.viewerId.isNullOrBlank() && settings.viewerLogin.isNullOrBlank()) return false
+    return matchesChatViewer(message.user?.id, message.user?.login, message.user?.displayName, settings)
 }

@@ -2,6 +2,7 @@ package com.github.andreyasadchy.xtra.ui.chat.v2.presentation
 
 import com.github.andreyasadchy.xtra.R
 import com.github.andreyasadchy.xtra.ui.chat.ChatHighlightSettings
+import com.github.andreyasadchy.xtra.ui.chat.shouldHighlightSelfV2ChatMessage
 import com.github.andreyasadchy.xtra.ui.chat.shouldHighlightV2ChatMessage
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatMessage
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatModeration
@@ -149,10 +150,19 @@ class ChatRowCompiler(
                 hasRewardBackground ||
                 hasNoticeBackground
         val isPersonalHighlight = shouldHighlightV2ChatMessage(message, highlightSettings) && !hasSpecialBackground
+        val isSelfHighlight = shouldHighlightSelfV2ChatMessage(message, highlightSettings) &&
+            !isPersonalHighlight &&
+            !hasRewardBackground &&
+            !hasNoticeBackground
+        val activeHighlightColor = when {
+            isPersonalHighlight -> highlightSettings.color
+            isSelfHighlight -> highlightSettings.selfMessageColor
+            else -> null
+        }
         val baseBackground = background(message)
         val baseReadabilityBackground = readabilityBackground(message)
-        val rowReadabilityBackground = if (isPersonalHighlight) {
-            compositeColors(highlightSettings.color, baseReadabilityBackground)
+        val rowReadabilityBackground = if (activeHighlightColor != null) {
+            compositeColors(activeHighlightColor, baseReadabilityBackground)
         } else {
             baseReadabilityBackground
         }
@@ -214,9 +224,9 @@ class ChatRowCompiler(
             timestampText = timestampText(message.timestampMs),
             timestampColor = colors.timestampTextColor(rowReadabilityBackground),
             pieces = pieces,
-            background = if (isPersonalHighlight) highlightSettings.color else baseBackground,
+            background = activeHighlightColor ?: baseBackground,
             backgroundStyle = when {
-                isPersonalHighlight -> ChatRowBackground.PERSONAL_HIGHLIGHT
+                activeHighlightColor != null -> ChatRowBackground.PERSONAL_HIGHLIGHT
                 hasFirstChatterTint -> ChatRowBackground.FIRST_CHATTER_TINT
                 hasRewardBackground -> ChatRowBackground.REWARD
                 hasNoticeBackground -> ChatRowBackground.NOTICE

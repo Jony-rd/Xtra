@@ -3,6 +3,7 @@ package com.github.andreyasadchy.xtra.ui.chat.v2
 import com.github.andreyasadchy.xtra.ui.chat.v2.catalog.ChatCatalogSnapshot
 import com.github.andreyasadchy.xtra.ui.chat.ChatHighlightSettings
 import com.github.andreyasadchy.xtra.ui.chat.DEFAULT_CHAT_HIGHLIGHT_COLOR
+import com.github.andreyasadchy.xtra.ui.chat.DEFAULT_SELF_MESSAGE_HIGHLIGHT_COLOR
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatMessage
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatMessageId
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.ChatMessageKind
@@ -14,6 +15,7 @@ import com.github.andreyasadchy.xtra.ui.chat.v2.domain.HIGHLIGHTED_MESSAGE_REWAR
 import com.github.andreyasadchy.xtra.ui.chat.v2.domain.TwitchChatMessageType
 import com.github.andreyasadchy.xtra.ui.chat.v2.presentation.ChatColorResolver
 import com.github.andreyasadchy.xtra.ui.chat.v2.presentation.ChatPiece
+import com.github.andreyasadchy.xtra.ui.chat.v2.presentation.ChatRowBackground
 import com.github.andreyasadchy.xtra.ui.chat.v2.presentation.ChatRowCompiler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -160,6 +162,33 @@ class ChatRowLightModeTest {
                 .filter { it.value.contains("Highlight My Message") }
                 .all { it.color == 0xFFE8E4EC.toInt() },
         )
+    }
+
+
+    @Test
+    fun selfSentMessagesFillWithPurplishHighlight() {
+        val compiler = ChatRowCompiler(
+            background = { darkBackground },
+            highlightSettings = ChatHighlightSettings(
+                viewerId = "viewer-1",
+                viewerLogin = "myviewer",
+            ),
+        )
+        val ownRow = compiler.compile(
+            message(ChatSegment.Text("KEKW")).copy(
+                user = ChatUser("viewer-1", "myviewer", "MyViewer", null),
+            ),
+        )
+        val otherRow = compiler.compile(
+            message(ChatSegment.Text("KEKW")).copy(
+                user = ChatUser("other-2", "otheruser", "OtherUser", null),
+            ),
+        )
+
+        assertEquals(DEFAULT_SELF_MESSAGE_HIGHLIGHT_COLOR, ownRow.background)
+        assertEquals(ChatRowBackground.PERSONAL_HIGHLIGHT, ownRow.backgroundStyle)
+        assertEquals(darkBackground, otherRow.background)
+        assertEquals(ChatRowBackground.NORMAL, otherRow.backgroundStyle)
     }
 
     private fun highlightedMessage() = message(ChatSegment.Text("Lock them up!")).copy(

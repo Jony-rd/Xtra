@@ -4252,7 +4252,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 val startIdx = (rows.size - 30).coerceAtLeast(0)
                 for (index in startIdx until rows.size) {
                     val msgTime = messages[index].timestampMs
-                    if (nowMs - msgTime <= 12_000L) {
+                    if (nowMs - msgTime <= SpamEmoteTracker.DEFAULT_WINDOW_MS) {
                         spamEmoteTracker.addPieces(rows[index].pieces, msgTime)
                     }
                 }

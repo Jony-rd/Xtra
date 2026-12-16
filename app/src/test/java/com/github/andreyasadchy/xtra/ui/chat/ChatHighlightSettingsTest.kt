@@ -54,6 +54,17 @@ class ChatHighlightSettingsTest {
         assertTrue(shouldHighlightV2ChatMessage(v2Message(ChatSegment.Text("hello @someuser")), noBareNames))
     }
 
+
+    @Test
+    fun `self messages highlight via self helper without triggering mention highlight`() {
+        val own = v2Message(ChatSegment.Text("KEKW")).copy(
+            user = ChatUser(id = "viewer-id", login = "someuser", displayName = "SomeUser", color = null),
+        )
+        assertFalse(shouldHighlightV2ChatMessage(own, settings))
+        assertTrue(shouldHighlightSelfV2ChatMessage(own, settings))
+        assertFalse(shouldHighlightSelfV2ChatMessage(v2Message(ChatSegment.Text("KEKW")), settings))
+    }
+
     private fun legacyMessage(text: String) = LegacyChatMessage(
         type = LegacyChatMessage.USER_MESSAGE,
         userId = "other-id",
