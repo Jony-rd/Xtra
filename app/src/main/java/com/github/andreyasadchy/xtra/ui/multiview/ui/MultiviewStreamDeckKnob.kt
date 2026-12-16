@@ -116,7 +116,7 @@ class StreamDeckKnobController(
                 }
             },
             onRotateStep = { deltaSteps ->
-                val target = focusedTarget() ?: return@bindRotateStep false
+                val target = focusedTarget() ?: return@bindCallbacks false
                 if (latched) {
                     val changed = target.onAdjust?.invoke(deltaSteps) ?: false
                     if (changed) {

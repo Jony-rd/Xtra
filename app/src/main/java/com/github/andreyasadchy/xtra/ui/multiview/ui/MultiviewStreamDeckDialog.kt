@@ -1773,7 +1773,7 @@ object MultiviewStreamDeckDialog {
         val dragBadge: TextView,
         val watchPill: TextView,
         val healthPill: TextView,
-        val audioOnlyBtn: ImageButton,
+        val audioOnlyBtn: ImageView,
         val openBtn: ImageView,
         val removeBtn: TextView,
         val muteBtn: ImageButton,
