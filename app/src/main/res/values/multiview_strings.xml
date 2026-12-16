@@ -86,4 +86,6 @@
     <string name="multiview_already_added">Already added</string>
     <string name="multiview_background_playback">Multiview playback</string>
     <string name="multiview_background_playback_description">Audio is playing while video is hidden.</string>
+    <string name="multiview_stream_deck_knob_left">Stream Deck with left rotary knob</string>
+    <string name="multiview_stream_deck_knob_right">Stream Deck with right rotary knob</string>
 </resources>

@@ -57,12 +57,24 @@
                 android:id="@+id/flipChatLeftButton"
                 android:layout_width="24dp"
                 android:layout_height="56dp"
-                android:layout_marginEnd="10dp"
+                android:layout_marginEnd="4dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/multiview_flip_chat_side"
                 android:padding="0dp"
                 android:scaleType="fitXY"
                 android:src="@drawable/ic_hw_flip_chat_left"
+                android:visibility="gone" />
+
+            <ImageButton
+                android:id="@+id/streamDeckLeftButton"
+                android:layout_width="28dp"
+                android:layout_height="56dp"
+                android:layout_marginEnd="10dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/multiview_stream_deck_knob_left"
+                android:padding="0dp"
+                android:scaleType="fitXY"
+                android:src="@drawable/ic_hw_sd_knob_left"
                 android:visibility="gone" />
 
             <ImageButton
@@ -161,10 +173,22 @@
                  />
 
             <ImageButton
+                android:id="@+id/streamDeckRightButton"
+                android:layout_width="28dp"
+                android:layout_height="56dp"
+                android:layout_marginStart="10dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/multiview_stream_deck_knob_right"
+                android:padding="0dp"
+                android:scaleType="fitXY"
+                android:src="@drawable/ic_hw_sd_knob_right"
+                android:visibility="gone" />
+
+            <ImageButton
                 android:id="@+id/flipChatRightButton"
                 android:layout_width="24dp"
                 android:layout_height="56dp"
-                android:layout_marginStart="10dp"
+                android:layout_marginStart="4dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/multiview_flip_chat_side"
                 android:padding="0dp"

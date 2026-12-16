@@ -112,6 +112,7 @@ object MultiviewStreamDeckDialog {
 
     private class ActiveOverlay(
         val hostContainer: FrameLayout,
+        val knobSide: StreamDeckKnobSide,
         val dismissFn: () -> Unit,
     )
 
@@ -253,6 +254,8 @@ object MultiviewStreamDeckDialog {
 
     fun isShowing(): Boolean = activeOverlay != null
 
+    fun activeKnobSide(): StreamDeckKnobSide? = activeOverlay?.knobSide
+
     fun dismiss(): Boolean {
         val current = activeOverlay ?: return false
         current.dismissFn()
@@ -266,6 +269,7 @@ object MultiviewStreamDeckDialog {
         toggleButton: View,
         isFloatingWindow: Boolean,
         anchorBottomPx: Int? = null,
+        knobSide: StreamDeckKnobSide = StreamDeckKnobSide.NONE,
         stateProvider: () -> MultiviewSessionState,
         playbackProvider: () -> Map<String, MultiviewPlaybackSnapshot>,
         healthProvider: () -> Map<String, MultiviewLiveHealth>,
@@ -297,6 +301,7 @@ object MultiviewStreamDeckDialog {
             val res = context.resources
             val metrics = res.displayMetrics
             val isLandscape = res.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val effectiveKnobSide = if (isLandscape) knobSide else StreamDeckKnobSide.NONE
 
             // Measure against the always-visible parent container (multiviewScreenRoot)
             // because hostContainer starts View.GONE (width=0) and retains stale dimensions
@@ -325,6 +330,7 @@ object MultiviewStreamDeckDialog {
             var cleanedUp = false
             var volumeReceiver: BroadcastReceiver? = null
             var holdCount = 0
+            var knobController: StreamDeckKnobController? = null
 
             val healthUpdaters = mutableMapOf<String, (MultiviewLiveHealth?) -> Unit>()
             val cardVolumeUpdaters = mutableMapOf<String, (Float) -> Unit>()
@@ -378,7 +384,9 @@ object MultiviewStreamDeckDialog {
 
             fun cleanupOverlay() {
                 if (cleanedUp) return
+                if (activeOverlay != null && activeOverlay !== overlayRef) return
                 cleanedUp = true
+                knobController?.clearFocusVisuals()
                 if (activeOverlay === overlayRef) {
                     activeOverlay = null
                 }
@@ -398,7 +406,7 @@ object MultiviewStreamDeckDialog {
                 unlockOnce()
             }
 
-            overlayRef = ActiveOverlay(hostContainer, ::cleanupOverlay)
+            overlayRef = ActiveOverlay(hostContainer, effectiveKnobSide, ::cleanupOverlay)
             activeOverlay = overlayRef
 
             val baseMaxHeight = (hostHeight * (if (isLandscape) 0.92f else 0.84f)).roundToInt()
@@ -413,6 +421,7 @@ object MultiviewStreamDeckDialog {
                 baseMaxHeight
             }
 
+            var topRowRef: LinearLayout? = null
             var headerRef: LinearLayout? = null
             var systemCardRef: LinearLayout? = null
             var masterCardRef: LinearLayout? = null
@@ -420,7 +429,11 @@ object MultiviewStreamDeckDialog {
             var streamScrollMaxCapPx = (maxDialogHeight * 0.56f).roundToInt()
 
             val chassis = buildChassis(ui, { maxDialogHeight }) { innerWidth ->
-                val fixedViews = listOfNotNull(headerRef, systemCardRef, masterCardRef, bottomMacrosRef)
+                val fixedViews = if (topRowRef != null) {
+                    listOfNotNull(topRowRef, bottomMacrosRef)
+                } else {
+                    listOfNotNull(headerRef, systemCardRef, masterCardRef, bottomMacrosRef)
+                }
                 val innerWSpec = View.MeasureSpec.makeMeasureSpec(innerWidth, View.MeasureSpec.EXACTLY)
                 val looseHSpec = View.MeasureSpec.makeMeasureSpec(maxDialogHeight, View.MeasureSpec.AT_MOST)
                 var fixedH = paddingTop + paddingBottom
@@ -444,8 +457,6 @@ object MultiviewStreamDeckDialog {
                 },
                 onCloseClick = ::cleanupOverlay,
             )
-            headerRef = header
-            chassis.addView(header)
 
             // 2. Standalone top module: System Out
             val systemVolumeSetup = buildSystemVolumeModule(
@@ -453,10 +464,8 @@ object MultiviewStreamDeckDialog {
                 appContext = appContext,
                 isActive = { !cleanedUp && activeOverlay === overlayRef },
             )
-            systemCardRef = systemVolumeSetup.card
             syncSystemVolumeUi = systemVolumeSetup.syncUi
             volumeReceiver = systemVolumeSetup.receiver
-            chassis.addView(systemVolumeSetup.card)
 
             // 3. Master bus module (Acid-Volt all-streams quality + volume)
             val masterBus = buildMasterBusModule(
@@ -465,8 +474,43 @@ object MultiviewStreamDeckDialog {
                 cardVolumeUpdaters = cardVolumeUpdaters,
                 cardPillUpdaters = cardPillUpdaters,
             )
-            masterCardRef = masterBus.card
-            chassis.addView(masterBus.card)
+
+            if (effectiveKnobSide != StreamDeckKnobSide.NONE) {
+                val topDeckRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.TOP
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
+                }
+                val knobReserve = View(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(ui.dp(94), ui.dp(1))
+                }
+                val squeezedColumn = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                squeezedColumn.addView(header.card)
+                squeezedColumn.addView(systemVolumeSetup.card)
+                squeezedColumn.addView(masterBus.card)
+                if (effectiveKnobSide == StreamDeckKnobSide.LEFT) {
+                    topDeckRow.addView(knobReserve)
+                    topDeckRow.addView(squeezedColumn)
+                } else {
+                    topDeckRow.addView(squeezedColumn)
+                    topDeckRow.addView(knobReserve)
+                }
+                topRowRef = topDeckRow
+                chassis.addView(topDeckRow)
+            } else {
+                headerRef = header.card
+                systemCardRef = systemVolumeSetup.card
+                masterCardRef = masterBus.card
+                chassis.addView(header.card)
+                chassis.addView(systemVolumeSetup.card)
+                chassis.addView(masterBus.card)
+            }
 
             // 4. Stream mixer channel strips
             val streamScroll = object : ScrollView(context) {
@@ -495,39 +539,300 @@ object MultiviewStreamDeckDialog {
             }
             streamScroll.addView(streamListLayout)
 
-            lateinit var populateCards: () -> Unit
-            populateCards = {
+            val cardKnobHandles = mutableListOf<StreamCardKnobHandle>()
+            lateinit var bottomMacros: MacroDeckModule
+            lateinit var syncKnobTargets: (KnobTargetId?) -> Unit
+            lateinit var populateCards: (KnobTargetId?) -> Unit
+            populateCards = { preferredFocusId ->
+                cardKnobHandles.clear()
                 populateStreamCards(
                     ui = ui,
                     container = streamListLayout,
                     cardPillUpdaters = cardPillUpdaters,
                     cardVolumeUpdaters = cardVolumeUpdaters,
                     healthUpdaters = healthUpdaters,
+                    cardKnobHandles = cardKnobHandles,
                     onMasterRefresh = {
                         masterBus.refreshPills()
+                        knobController?.refreshFocusVisuals()
                     },
                     onOpenNormalPlayer = { id ->
                         cleanupOverlay()
                         onOpenNormalPlayer(id)
                     },
                     onDismissIfEmpty = ::cleanupOverlay,
-                    onCardsChanged = { populateCards() },
+                    onCardsChanged = { nextPreferredId ->
+                        populateCards(nextPreferredId)
+                    },
+                    onPaletteUpdated = {
+                        syncKnobTargets(null)
+                    },
                 )
+                if (effectiveKnobSide != StreamDeckKnobSide.NONE) {
+                    syncKnobTargets(preferredFocusId)
+                }
             }
-            populateCards()
-            chassis.addView(streamScroll)
 
             // 5. Bottom macro bar
-            val bottomMacros = buildMacroDeck(
+            bottomMacros = buildMacroDeck(
                 ui = ui,
                 onAfterMacro = { firstVol ->
                     masterBus.updateAudioUi(firstVol, true)
-                    populateCards()
+                    populateCards(null)
                 },
                 onDismiss = ::cleanupOverlay,
             )
-            bottomMacrosRef = bottomMacros
-            chassis.addView(bottomMacros)
+            bottomMacrosRef = bottomMacros.card
+
+            val knobView = if (effectiveKnobSide != StreamDeckKnobSide.NONE) {
+                RotaryKnobView(context, onHoldStateChanged = ::setInteractionHold).also { kv ->
+                    knobController = StreamDeckKnobController(
+                        context = context,
+                        knobView = kv,
+                        streamScroll = streamScroll,
+                    )
+                }
+            } else {
+                null
+            }
+
+            syncKnobTargets = { preferredFocusId ->
+                val controller = knobController
+                val kv = knobView
+                if (controller != null && kv != null) {
+                    kv.setPaletteColors(cardKnobHandles.map { it.accentColor })
+                    val builtTargets = buildList {
+                        add(
+                            KnobTarget(
+                                id = KnobTargetId.HeaderSleep,
+                                accentColor = Color.parseColor(COLOR_PURPLE_BRIGHT),
+                                isAdjustable = false,
+                                cornerRadiusDp = 5.5f,
+                                viewProvider = { header.sleepButton },
+                                statusProvider = { "SLEEP" },
+                                onClick = { header.sleepButton.performClick() },
+                            ),
+                        )
+                        add(
+                            KnobTarget(
+                                id = KnobTargetId.HeaderClose,
+                                accentColor = Color.parseColor("#FF7096"),
+                                isAdjustable = false,
+                                cornerRadiusDp = 5.5f,
+                                viewProvider = { header.closeButton },
+                                statusProvider = { "CLOSE" },
+                                onClick = { header.closeButton.performClick() },
+                            ),
+                        )
+                        add(
+                            KnobTarget(
+                                id = KnobTargetId.SystemMute,
+                                accentColor = Color.parseColor(COLOR_CYAN),
+                                isAdjustable = false,
+                                cornerRadiusDp = 5.5f,
+                                viewProvider = { systemVolumeSetup.muteButton },
+                                statusProvider = { "SYS" },
+                                onClick = { systemVolumeSetup.muteButton.performClick() },
+                            ),
+                        )
+                        add(
+                            KnobTarget(
+                                id = KnobTargetId.SystemSlider,
+                                accentColor = Color.parseColor(COLOR_CYAN),
+                                isAdjustable = true,
+                                cornerRadiusDp = 6f,
+                                viewProvider = { systemVolumeSetup.fader },
+                                statusProvider = { systemVolumeSetup.percentTextProvider() },
+                                onAdjust = { deltaSteps -> systemVolumeSetup.stepByTicks(deltaSteps) },
+                            ),
+                        )
+                        add(
+                            KnobTarget(
+                                id = KnobTargetId.MasterQuality,
+                                accentColor = Color.parseColor(COLOR_VOLT),
+                                isAdjustable = true,
+                                cornerRadiusDp = 5.5f,
+                                viewProvider = { masterBus.activeQualityViewProvider() },
+                                statusProvider = { masterBus.activeQualityLabelProvider() },
+                                onAdjust = { deltaSteps -> masterBus.stepQualityByTicks(deltaSteps) },
+                            ),
+                        )
+                        add(
+                            KnobTarget(
+                                id = KnobTargetId.MasterMute,
+                                accentColor = Color.parseColor(COLOR_VOLT),
+                                isAdjustable = false,
+                                cornerRadiusDp = 5.5f,
+                                viewProvider = { masterBus.muteButton },
+                                statusProvider = { "ALL" },
+                                onClick = { masterBus.muteButton.performClick() },
+                            ),
+                        )
+                        add(
+                            KnobTarget(
+                                id = KnobTargetId.MasterSlider,
+                                accentColor = Color.parseColor(COLOR_VOLT),
+                                isAdjustable = true,
+                                cornerRadiusDp = 6f,
+                                viewProvider = { masterBus.fader },
+                                statusProvider = { masterBus.percentTextProvider() },
+                                onAdjust = { deltaSteps -> masterBus.stepVolumeByTicks(deltaSteps) },
+                            ),
+                        )
+                        cardKnobHandles.forEach { handle ->
+                            val id = handle.identity
+                            add(
+                                KnobTarget(
+                                    id = KnobTargetId.StreamReorder(id),
+                                    accentColor = handle.accentColor,
+                                    isAdjustable = handle.canReorder,
+                                    cornerRadiusDp = 5f,
+                                    viewProvider = { handle.dragBadge },
+                                    statusProvider = { "#${handle.index + 1}" },
+                                    onAdjust = { deltaSteps -> handle.reorderBy(deltaSteps) },
+                                ),
+                            )
+                            add(
+                                KnobTarget(
+                                    id = KnobTargetId.StreamWatch(id),
+                                    accentColor = handle.accentColor,
+                                    isAdjustable = false,
+                                    cornerRadiusDp = 4.5f,
+                                    viewProvider = { handle.watchPill },
+                                    statusProvider = { "DROP" },
+                                    onClick = { handle.watchPill.performClick() },
+                                ),
+                            )
+                            add(
+                                KnobTarget(
+                                    id = KnobTargetId.StreamLive(id),
+                                    accentColor = Color.parseColor("#5EEAD4"),
+                                    isAdjustable = false,
+                                    cornerRadiusDp = 4.5f,
+                                    viewProvider = { handle.healthPill },
+                                    statusProvider = { "LIVE" },
+                                    onClick = { handle.healthPill.performClick() },
+                                ),
+                            )
+                            add(
+                                KnobTarget(
+                                    id = KnobTargetId.StreamAudioOnly(id),
+                                    accentColor = handle.accentColor,
+                                    isAdjustable = false,
+                                    cornerRadiusDp = 5f,
+                                    viewProvider = { handle.audioOnlyBtn },
+                                    statusProvider = { "AUDIO" },
+                                    onClick = { handle.audioOnlyBtn.performClick() },
+                                ),
+                            )
+                            add(
+                                KnobTarget(
+                                    id = KnobTargetId.StreamOpen(id),
+                                    accentColor = handle.accentColor,
+                                    isAdjustable = false,
+                                    cornerRadiusDp = 5f,
+                                    viewProvider = { handle.openBtn },
+                                    statusProvider = { "OPEN" },
+                                    onClick = { handle.openBtn.performClick() },
+                                ),
+                            )
+                            add(
+                                KnobTarget(
+                                    id = KnobTargetId.StreamRemove(id),
+                                    accentColor = Color.parseColor("#FF7096"),
+                                    isAdjustable = false,
+                                    cornerRadiusDp = 5f,
+                                    viewProvider = { handle.removeBtn },
+                                    statusProvider = { "DEL" },
+                                    onClick = { handle.directRemove() },
+                                ),
+                            )
+                            add(
+                                KnobTarget(
+                                    id = KnobTargetId.StreamMute(id),
+                                    accentColor = handle.accentColor,
+                                    isAdjustable = false,
+                                    cornerRadiusDp = 5f,
+                                    viewProvider = { handle.muteBtn },
+                                    statusProvider = { "MUTE" },
+                                    onClick = { handle.muteBtn.performClick() },
+                                ),
+                            )
+                            add(
+                                KnobTarget(
+                                    id = KnobTargetId.StreamSlider(id),
+                                    accentColor = handle.accentColor,
+                                    isAdjustable = true,
+                                    cornerRadiusDp = 6f,
+                                    viewProvider = { handle.fader },
+                                    statusProvider = { handle.percentTextProvider() },
+                                    onAdjust = { deltaSteps -> handle.stepVolumeByTicks(deltaSteps) },
+                                ),
+                            )
+                            add(
+                                KnobTarget(
+                                    id = KnobTargetId.StreamQuality(id),
+                                    accentColor = handle.accentColor,
+                                    isAdjustable = true,
+                                    cornerRadiusDp = 4.5f,
+                                    viewProvider = { handle.activeQualityViewProvider() },
+                                    statusProvider = { handle.activeQualityLabelProvider() },
+                                    onAdjust = { deltaSteps -> handle.stepQualityByTicks(deltaSteps) },
+                                ),
+                            )
+                        }
+                        add(
+                            KnobTarget(
+                                id = KnobTargetId.Macro("MUTE_ALL"),
+                                accentColor = Color.parseColor("#FF7096"),
+                                isAdjustable = false,
+                                cornerRadiusDp = 6f,
+                                viewProvider = { bottomMacros.muteAllButton },
+                                statusProvider = { "MUTE" },
+                                onClick = { bottomMacros.muteAllButton.performClick() },
+                            ),
+                        )
+                        add(
+                            KnobTarget(
+                                id = KnobTargetId.Macro("EQUALIZE"),
+                                accentColor = Color.parseColor(COLOR_PURPLE_BRIGHT),
+                                isAdjustable = false,
+                                cornerRadiusDp = 6f,
+                                viewProvider = { bottomMacros.equalizeButton },
+                                statusProvider = { "EQ" },
+                                onClick = { bottomMacros.equalizeButton.performClick() },
+                            ),
+                        )
+                        add(
+                            KnobTarget(
+                                id = KnobTargetId.Macro("SOLO_ACTIVE"),
+                                accentColor = Color.parseColor(COLOR_CYAN),
+                                isAdjustable = false,
+                                cornerRadiusDp = 6f,
+                                viewProvider = { bottomMacros.soloActiveButton },
+                                statusProvider = { "SOLO" },
+                                onClick = { bottomMacros.soloActiveButton.performClick() },
+                            ),
+                        )
+                        add(
+                            KnobTarget(
+                                id = KnobTargetId.Macro("REMOVE_ALL"),
+                                accentColor = Color.parseColor("#FF9666"),
+                                isAdjustable = false,
+                                cornerRadiusDp = 6f,
+                                viewProvider = { bottomMacros.removeAllButton },
+                                statusProvider = { "CLR" },
+                                onClick = { bottomMacros.removeAllButton.performClick() },
+                            ),
+                        )
+                    }
+                    controller.setTargets(builtTargets, preferredFocusId = preferredFocusId)
+                }
+            }
+
+            populateCards(null)
+            chassis.addView(streamScroll)
+            chassis.addView(bottomMacros.card)
 
             // 6. Measure, position, and attach inside hostContainer
             val cardWidth = (hostWidth * if (isLandscape) 0.70f else 0.94f).roundToInt()
@@ -559,18 +864,60 @@ object MultiviewStreamDeckDialog {
                 }
             }
 
+            val knobOverhangX = if (knobView != null) ui.dp(28) else 0
+            val knobOverhangTop = if (knobView != null) ui.dp(10) else 0
+            val rootHostView: View = if (knobView != null) {
+                val deckRoot = FrameLayout(context).apply {
+                    clipChildren = false
+                    clipToPadding = false
+                }
+                deckRoot.addView(
+                    chassis,
+                    FrameLayout.LayoutParams(
+                        cardWidth,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                        topMargin = knobOverhangTop
+                        bottomMargin = knobOverhangTop
+                    },
+                )
+                val knobSizePx = ui.dp(124)
+                knobView.elevation = ui.dp(14).toFloat()
+                deckRoot.addView(
+                    knobView,
+                    FrameLayout.LayoutParams(knobSizePx, knobSizePx).apply {
+                        gravity = Gravity.TOP or if (effectiveKnobSide == StreamDeckKnobSide.LEFT) {
+                            Gravity.START
+                        } else {
+                            Gravity.END
+                        }
+                    },
+                )
+                chassisLp.width = cardWidth + knobOverhangX * 2
+                deckRoot
+            } else {
+                chassis
+            }
+
             val overlayWrapper = createTouchInterceptWrapper(
                 context = context,
                 chassis = chassis,
+                knobView = knobView,
                 toolbarView = toolbarView,
                 toggleButton = toggleButton,
                 onInteraction = ::resetDismissTimer,
                 onDismissImmediate = ::cleanupOverlay,
                 onDismissDeferred = { view -> view.post { cleanupOverlay() } },
-            )
-            overlayWrapper.addView(chassis, chassisLp)
+            ).apply {
+                clipChildren = false
+                clipToPadding = false
+            }
+            overlayWrapper.addView(rootHostView, chassisLp)
 
             hostContainer.removeAllViews()
+            hostContainer.clipChildren = false
+            hostContainer.clipToPadding = false
             hostContainer.addView(
                 overlayWrapper,
                 FrameLayout.LayoutParams(
@@ -583,16 +930,25 @@ object MultiviewStreamDeckDialog {
 
             val fromTop = !isLandscape && !isFloatingWindow &&
                 (initialState.layoutMode == MultiviewLayoutMode.FOCUS || initialState.streams.size <= 1)
-            chassis.alpha = 0f
-            chassis.translationY = ui.dp(if (fromTop) -10 else 14).toFloat()
-            chassis.post {
+            rootHostView.alpha = 0f
+            rootHostView.translationY = ui.dp(if (fromTop) -10 else 14).toFloat()
+            rootHostView.post {
                 if (cleanedUp || activeOverlay !== overlayRef) return@post
-                val lp = chassis.layoutParams as FrameLayout.LayoutParams
+                val lp = rootHostView.layoutParams as FrameLayout.LayoutParams
                 var lpChanged = false
                 if (hostContainer.width > 0 && hostContainer.height > 0) {
                     val actualWidth = (hostContainer.width * if (isLandscape) 0.70f else 0.94f).roundToInt()
-                    if (actualWidth > 0 && lp.width != actualWidth) {
-                        lp.width = actualWidth
+                    val targetHostWidth = actualWidth + knobOverhangX * 2
+                    if (actualWidth > 0 && lp.width != targetHostWidth) {
+                        lp.width = targetHostWidth
+                        if (knobView != null) {
+                            (chassis.layoutParams as? FrameLayout.LayoutParams)?.let { cLp ->
+                                if (cLp.width != actualWidth) {
+                                    cLp.width = actualWidth
+                                    chassis.layoutParams = cLp
+                                }
+                            }
+                        }
                         lpChanged = true
                     }
                     val actualBaseMaxH = (hostContainer.height * (if (isLandscape) 0.92f else 0.84f)).roundToInt()
@@ -612,7 +968,7 @@ object MultiviewStreamDeckDialog {
                     }
                 }
                 if (fromTop && localAnchorBottom != null) {
-                    val deckHeight = chassis.height.takeIf { it > 0 } ?: chassis.measuredHeight
+                    val deckHeight = rootHostView.height.takeIf { it > 0 } ?: rootHostView.measuredHeight
                     val containerH = hostContainer.height.takeIf { it > 0 } ?: hostHeight
                     val maxAllowedY = (containerH - deckHeight - ui.dp(8)).coerceAtLeast(0)
                     val targetY = localAnchorBottom.coerceIn(0, maxAllowedY)
@@ -622,10 +978,10 @@ object MultiviewStreamDeckDialog {
                     }
                 }
                 if (lpChanged) {
-                    chassis.layoutParams = lp
-                    chassis.requestLayout()
+                    rootHostView.layoutParams = lp
+                    rootHostView.requestLayout()
                 }
-                chassis.animate()
+                rootHostView.animate()
                     .alpha(1f)
                     .translationY(0f)
                     .setDuration(170L)
@@ -706,11 +1062,17 @@ object MultiviewStreamDeckDialog {
         }
     }
 
+    private class HeaderModule(
+        val card: LinearLayout,
+        val sleepButton: TextView,
+        val closeButton: TextView,
+    )
+
     private fun buildHeaderBar(
         ui: DeckUiContext,
         onSleepClick: () -> Unit,
         onCloseClick: () -> Unit,
-    ): LinearLayout {
+    ): HeaderModule {
         val header = LinearLayout(ui.context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -741,6 +1103,8 @@ object MultiviewStreamDeckDialog {
                 marginStart = ui.dp(7)
             }
             text = "STREAM DECK"
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             setTextColor(Color.WHITE)
             textSize = if (ui.isLandscape) 12.5f else 12f
             typeface = Typeface.DEFAULT_BOLD
@@ -748,7 +1112,7 @@ object MultiviewStreamDeckDialog {
             setShadowLayer(4f, 0f, 1.5f, Color.BLACK)
         })
 
-        header.addView(TextView(ui.context).apply {
+        val sleepBtn = TextView(ui.context).apply {
             text = "SLEEP"
             textSize = if (ui.isLandscape) 10f else 9.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -764,9 +1128,10 @@ object MultiviewStreamDeckDialog {
                 marginEnd = ui.dp(6)
             }
             setOnClickListener { onSleepClick() }
-        })
+        }
+        header.addView(sleepBtn)
 
-        header.addView(TextView(ui.context).apply {
+        val closeBtn = TextView(ui.context).apply {
             text = "✕"
             textSize = if (ui.isLandscape) 13f else 12.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -778,15 +1143,20 @@ object MultiviewStreamDeckDialog {
             val btnSize = ui.dp(if (ui.isLandscape) 26 else 28)
             layoutParams = LinearLayout.LayoutParams(btnSize, btnSize)
             setOnClickListener { onCloseClick() }
-        })
+        }
+        header.addView(closeBtn)
 
-        return header
+        return HeaderModule(header, sleepBtn, closeBtn)
     }
 
     private class SystemVolumeModule(
         val card: LinearLayout,
         val syncUi: () -> Unit,
         val receiver: BroadcastReceiver?,
+        val muteButton: ImageButton,
+        val fader: DjFaderView,
+        val percentTextProvider: () -> String,
+        val stepByTicks: (Int) -> Boolean,
     )
 
     private fun buildSystemVolumeModule(
@@ -1040,14 +1410,55 @@ object MultiviewStreamDeckDialog {
             null
         }
 
+        val stepSysByTicks: (Int) -> Boolean = { deltaSteps ->
+            if (isSysFixed || deltaSteps == 0) {
+                false
+            } else {
+                val cur = readSysStep()
+                val stepUnit = maxOf(1, ((sysMaxStep - sysMinStep) / 15f).roundToInt())
+                val nextStep = (cur + deltaSteps * stepUnit).coerceIn(sysMinStep, sysMaxStep)
+                if (nextStep == cur) {
+                    false
+                } else {
+                    if (nextStep > sysMinStep) lastNonZeroSysStep = nextStep
+                    try {
+                        audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, nextStep, 0)
+                    } catch (_: Throwable) {
+                    }
+                    val actual = readSysStep()
+                    lastSysStep = actual
+                    renderSysVolumeUi(stepToFraction(actual), updateFader = true)
+                    actual != cur
+                }
+            }
+        }
+
         systemCard.addView(sysFaderRow)
-        return SystemVolumeModule(systemCard, syncUi, registeredReceiver)
+        return SystemVolumeModule(
+            card = systemCard,
+            syncUi = syncUi,
+            receiver = registeredReceiver,
+            muteButton = sysMuteBtn,
+            fader = sysFader,
+            percentTextProvider = {
+                val pct = (stepToFraction(readSysStep()) * 100).roundToInt()
+                if (pct == 0) "MUTE" else "$pct%"
+            },
+            stepByTicks = stepSysByTicks,
+        )
     }
 
     private class MasterBusModule(
         val card: LinearLayout,
         val refreshPills: () -> Unit,
         val updateAudioUi: (Float, Boolean) -> Unit,
+        val muteButton: ImageButton,
+        val fader: DjFaderView,
+        val percentTextProvider: () -> String,
+        val stepVolumeByTicks: (Int) -> Boolean,
+        val activeQualityViewProvider: () -> View?,
+        val activeQualityLabelProvider: () -> String,
+        val stepQualityByTicks: (Int) -> Boolean,
     )
 
     private fun buildMasterBusModule(
@@ -1315,8 +1726,66 @@ object MultiviewStreamDeckDialog {
             card = masterCard,
             refreshPills = { refreshMasterPills(recomputeSelection = true) },
             updateAudioUi = ::updateMasterAudioUi,
+            muteButton = masterMuteBtn,
+            fader = masterFader,
+            percentTextProvider = { "${(masterVol * 100).roundToInt()}%" },
+            stepVolumeByTicks = { deltaSteps ->
+                val curPct = (masterVol * 100f).roundToInt().coerceIn(0, 100)
+                val nextPct = (curPct + deltaSteps * 5).coerceIn(0, 100)
+                if (nextPct == curPct) {
+                    false
+                } else {
+                    val target = nextPct / 100f
+                    updateMasterAudioUi(target, updateFader = true)
+                    ui.stateProvider().streams.forEach { stream ->
+                        val id = MultiviewSessionReducer.stableIdentity(stream) ?: return@forEach
+                        ui.viewModel.setAudioVolume(id, target)
+                        cardVolumeUpdaters[id]?.invoke(target)
+                    }
+                    true
+                }
+            },
+            activeQualityViewProvider = {
+                masterPillViews.firstOrNull { (it.tag as? String) == selectedMasterQuality }
+                    ?: masterPillViews.firstOrNull()
+            },
+            activeQualityLabelProvider = {
+                if (selectedMasterQuality == ui.autoLabel) "Auto" else selectedMasterQuality
+            },
+            stepQualityByTicks = { deltaSteps ->
+                val curIdx = masterQualities.indexOfFirst { it == selectedMasterQuality }.takeIf { it >= 0 } ?: 0
+                val nextIdx = (curIdx + deltaSteps).coerceIn(0, masterQualities.lastIndex)
+                if (nextIdx == curIdx) {
+                    false
+                } else {
+                    masterPillViews.getOrNull(nextIdx)?.performClick()
+                    true
+                }
+            },
         )
     }
+
+    private class StreamCardKnobHandle(
+        val identity: String,
+        val index: Int,
+        var accentColor: Int,
+        val canReorder: Boolean,
+        val dragBadge: TextView,
+        val watchPill: TextView,
+        val healthPill: TextView,
+        val audioOnlyBtn: ImageButton,
+        val openBtn: ImageView,
+        val removeBtn: TextView,
+        val muteBtn: ImageButton,
+        val fader: DjFaderView,
+        val percentTextProvider: () -> String,
+        val stepVolumeByTicks: (Int) -> Boolean,
+        val directRemove: () -> Unit,
+        val reorderBy: (Int) -> Boolean,
+        val activeQualityViewProvider: () -> View?,
+        val activeQualityLabelProvider: () -> String,
+        val stepQualityByTicks: (Int) -> Boolean,
+    )
 
     private fun populateStreamCards(
         ui: DeckUiContext,
@@ -1324,10 +1793,12 @@ object MultiviewStreamDeckDialog {
         cardPillUpdaters: MutableList<() -> Unit>,
         cardVolumeUpdaters: MutableMap<String, (Float) -> Unit>,
         healthUpdaters: MutableMap<String, (MultiviewLiveHealth?) -> Unit>,
+        cardKnobHandles: MutableList<StreamCardKnobHandle>,
         onMasterRefresh: () -> Unit,
         onOpenNormalPlayer: (String) -> Unit,
         onDismissIfEmpty: () -> Unit,
-        onCardsChanged: () -> Unit,
+        onCardsChanged: (KnobTargetId?) -> Unit,
+        onPaletteUpdated: () -> Unit,
     ) {
         container.removeAllViews()
         cardPillUpdaters.clear()
@@ -1364,9 +1835,11 @@ object MultiviewStreamDeckDialog {
                     cardVolumeUpdaters = cardVolumeUpdaters,
                     healthUpdaters = healthUpdaters,
                     onMasterRefresh = onMasterRefresh,
+                    cardKnobHandles = cardKnobHandles,
                     onOpenNormalPlayer = onOpenNormalPlayer,
                     onDismissIfEmpty = onDismissIfEmpty,
                     onCardsChanged = onCardsChanged,
+                    onPaletteUpdated = onPaletteUpdated,
                 ).apply {
                     (layoutParams as LinearLayout.LayoutParams).marginEnd = ui.dp(3.5f)
                 }
@@ -1386,9 +1859,11 @@ object MultiviewStreamDeckDialog {
                         cardVolumeUpdaters = cardVolumeUpdaters,
                         healthUpdaters = healthUpdaters,
                         onMasterRefresh = onMasterRefresh,
+                        cardKnobHandles = cardKnobHandles,
                         onOpenNormalPlayer = onOpenNormalPlayer,
                         onDismissIfEmpty = onDismissIfEmpty,
                         onCardsChanged = onCardsChanged,
+                        onPaletteUpdated = onPaletteUpdated,
                     ).apply {
                         (layoutParams as LinearLayout.LayoutParams).marginStart = ui.dp(3.5f)
                     }
@@ -1418,9 +1893,11 @@ object MultiviewStreamDeckDialog {
                         cardVolumeUpdaters = cardVolumeUpdaters,
                         healthUpdaters = healthUpdaters,
                         onMasterRefresh = onMasterRefresh,
+                        cardKnobHandles = cardKnobHandles,
                         onOpenNormalPlayer = onOpenNormalPlayer,
                         onDismissIfEmpty = onDismissIfEmpty,
                         onCardsChanged = onCardsChanged,
+                        onPaletteUpdated = onPaletteUpdated,
                     ),
                 )
             }
@@ -1447,10 +1924,12 @@ object MultiviewStreamDeckDialog {
         cardPillUpdaters: MutableList<() -> Unit>,
         cardVolumeUpdaters: MutableMap<String, (Float) -> Unit>,
         healthUpdaters: MutableMap<String, (MultiviewLiveHealth?) -> Unit>,
+        cardKnobHandles: MutableList<StreamCardKnobHandle>,
         onMasterRefresh: () -> Unit,
         onOpenNormalPlayer: (String) -> Unit,
         onDismissIfEmpty: () -> Unit,
-        onCardsChanged: () -> Unit,
+        onCardsChanged: (KnobTargetId?) -> Unit,
+        onPaletteUpdated: () -> Unit,
     ): LinearLayout {
         val identity = MultiviewSessionReducer.stableIdentity(stream) ?: ""
         val seedKey = stream.channelLogin?.takeIf { it.isNotBlank() }
@@ -1601,7 +2080,7 @@ object MultiviewStreamDeckDialog {
                     slotRects = emptyList()
                     if (commit && target != null && target != index) {
                         ui.viewModel.reorder(identity, target)
-                        onCardsChanged()
+                        onCardsChanged(null)
                     }
                 }
             }
@@ -1948,7 +2427,7 @@ object MultiviewStreamDeckDialog {
         }
         row1.addView(audioOnlyBtn)
 
-        row1.addView(ImageView(ui.context).apply {
+        val openBtn = ImageView(ui.context).apply {
             layoutParams = LinearLayout.LayoutParams(actionBtnW, actionBtnH).apply {
                 marginEnd = ui.dp(if (isGridCell) 4 else 5)
             }
@@ -1961,7 +2440,8 @@ object MultiviewStreamDeckDialog {
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = ui.context.getString(R.string.multiview_open_player)
             setOnClickListener { onOpenNormalPlayer(identity) }
-        })
+        }
+        row1.addView(openBtn)
 
         var removeArmed = false
         lateinit var removeBtn: TextView
@@ -2023,7 +2503,7 @@ object MultiviewStreamDeckDialog {
                     if (ui.stateProvider().streams.isEmpty()) {
                         onDismissIfEmpty()
                     } else {
-                        onCardsChanged()
+                        onCardsChanged(null)
                     }
                 }
             }
@@ -2337,6 +2817,106 @@ object MultiviewStreamDeckDialog {
             },
         )
 
+        fun resolveSelectedQualityIndex(): Int {
+            val state = ui.stateProvider()
+            val overrideQuality = state.qualityOverrides[identity]
+            val isAudioOnly = MultiviewQualityPolicy.isAudioOnlyOverride(overrideQuality)
+            if (isAudioOnly) return -1
+            val activePlaying = ui.playbackProvider()[identity]?.qualityLabel.orEmpty()
+            val targetMatch = when {
+                overrideQuality != null -> overrideQuality
+                activePlaying.isNotBlank() -> activePlaying
+                else -> ui.autoLabel
+            }
+            return displayQualities.indexOfFirst { pTag ->
+                when {
+                    pTag == ui.autoLabel && overrideQuality == null && activePlaying.isBlank() -> true
+                    pTag == ui.autoLabel && overrideQuality == null && activePlaying.equals("AUTO", ignoreCase = true) -> true
+                    pTag != ui.autoLabel && targetMatch.contains(pTag, ignoreCase = true) -> true
+                    else -> false
+                }
+            }
+        }
+
+        val knobHandle = StreamCardKnobHandle(
+            identity = identity,
+            index = index,
+            accentColor = palette.highlight,
+            canReorder = totalCount > 1,
+            dragBadge = dragBadge,
+            watchPill = watchPill,
+            healthPill = healthPill,
+            audioOnlyBtn = audioOnlyBtn,
+            openBtn = openBtn,
+            removeBtn = removeBtn,
+            muteBtn = muteBtn,
+            fader = fader,
+            percentTextProvider = { "${(vol * 100).roundToInt()}%" },
+            stepVolumeByTicks = { deltaSteps ->
+                val curPct = (vol * 100f).roundToInt().coerceIn(0, 100)
+                val nextPct = (curPct + deltaSteps * 5).coerceIn(0, 100)
+                if (nextPct == curPct) {
+                    false
+                } else {
+                    val target = nextPct / 100f
+                    ui.viewModel.setAudioVolume(identity, target)
+                    renderCardAudio(target, updateFader = true)
+                    true
+                }
+            },
+            directRemove = {
+                ui.uiHandler.removeCallbacks(disarmRemoveRunnable)
+                removeArmed = false
+                ui.viewModel.remove(identity)
+                if (ui.stateProvider().streams.isEmpty()) {
+                    onDismissIfEmpty()
+                } else {
+                    onCardsChanged(null)
+                }
+            },
+            reorderBy = { deltaSteps ->
+                if (totalCount <= 1 || deltaSteps == 0) {
+                    false
+                } else {
+                    val targetIdx = (index + deltaSteps).coerceIn(0, totalCount - 1)
+                    if (targetIdx == index) {
+                        false
+                    } else {
+                        ui.viewModel.reorder(identity, targetIdx)
+                        onCardsChanged(KnobTargetId.StreamReorder(identity))
+                        true
+                    }
+                }
+            },
+            activeQualityViewProvider = {
+                val selIdx = resolveSelectedQualityIndex()
+                when {
+                    selIdx >= 0 -> pillViews.getOrNull(selIdx)
+                    else -> pillViews.firstOrNull()
+                }
+            },
+            activeQualityLabelProvider = {
+                val selIdx = resolveSelectedQualityIndex()
+                if (selIdx < 0) {
+                    "AUDIO"
+                } else {
+                    val q = displayQualities[selIdx]
+                    if (q == ui.autoLabel) "Auto" else q
+                }
+            },
+            stepQualityByTicks = { deltaSteps ->
+                val curIdx = resolveSelectedQualityIndex().let { if (it >= 0) it else 0 }
+                val nextIdx = (curIdx + deltaSteps).coerceIn(0, displayQualities.lastIndex)
+                if (nextIdx == curIdx && resolveSelectedQualityIndex() >= 0) {
+                    false
+                } else {
+                    pillViews.getOrNull(nextIdx)?.performClick()
+                    true
+                }
+            },
+        )
+        cardKnobHandles += knobHandle
+
         val imageUrl = stream.channelImage
         val needsBannerResolve = !ui.viewModel.hasResolvedBanner(stream)
         val cachedBannerPalette = StreamerPaletteCache.getCached(imageUrl, initialBannerUrl)
@@ -2360,11 +2940,13 @@ object MultiviewStreamDeckDialog {
                 if (!card.isAttachedToWindow) return@launch
                 if (extracted != palette) {
                     palette = extracted
+                    knobHandle.accentColor = palette.highlight
                     fader.setAccentPalette(palette.primary, palette.secondary, palette.highlight)
                     applyDragBadgeStyle()
                     applyAvatarRingStyle()
                     renderCardAudio(vol, updateFader = false)
                     refreshThisPills()
+                    onPaletteUpdated()
                 }
             }
         }
@@ -2372,11 +2954,19 @@ object MultiviewStreamDeckDialog {
         return card
     }
 
+    private class MacroDeckModule(
+        val card: LinearLayout,
+        val muteAllButton: TextView,
+        val equalizeButton: TextView,
+        val soloActiveButton: TextView,
+        val removeAllButton: TextView,
+    )
+
     private fun buildMacroDeck(
         ui: DeckUiContext,
         onAfterMacro: (Float) -> Unit,
         onDismiss: () -> Unit,
-    ): LinearLayout {
+    ): MacroDeckModule {
         val bottomMacros = LinearLayout(ui.context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -2433,54 +3023,51 @@ object MultiviewStreamDeckDialog {
             }
         }
 
-        bottomMacros.addView(
-            createMacroBtn("MUTE ALL", COLOR_CRIMSON_GLASS_TOP, COLOR_CRIMSON_GLASS_BOTTOM, COLOR_CRIMSON_SHADOW, COLOR_CRIMSON_STROKE, "#FF7096") {
-                ui.stateProvider().streams.forEach { stream ->
-                    MultiviewSessionReducer.stableIdentity(stream)?.let { id ->
-                        ui.viewModel.setAudioVolume(id, 0f)
-                    }
+        val muteAllBtn = createMacroBtn("MUTE ALL", COLOR_CRIMSON_GLASS_TOP, COLOR_CRIMSON_GLASS_BOTTOM, COLOR_CRIMSON_SHADOW, COLOR_CRIMSON_STROKE, "#FF7096") {
+            ui.stateProvider().streams.forEach { stream ->
+                MultiviewSessionReducer.stableIdentity(stream)?.let { id ->
+                    ui.viewModel.setAudioVolume(id, 0f)
                 }
-            },
-        )
-        bottomMacros.addView(
-            createMacroBtn("EQUALIZE", COLOR_PURPLE_GLASS_TOP, COLOR_PURPLE_GLASS_BOTTOM, COLOR_PURPLE_SHADOW, COLOR_PURPLE_STROKE, "#E2C6FF") {
-                val streams = ui.stateProvider().streams
-                val equalVol = (1.0f / streams.size.coerceAtLeast(1)).coerceIn(0.15f, 1f)
-                streams.forEach { stream ->
-                    MultiviewSessionReducer.stableIdentity(stream)?.let { id ->
-                        ui.viewModel.setAudioVolume(id, equalVol)
-                    }
+            }
+        }
+        val equalizeBtn = createMacroBtn("EQUALIZE", COLOR_PURPLE_GLASS_TOP, COLOR_PURPLE_GLASS_BOTTOM, COLOR_PURPLE_SHADOW, COLOR_PURPLE_STROKE, "#E2C6FF") {
+            val streams = ui.stateProvider().streams
+            val equalVol = (1.0f / streams.size.coerceAtLeast(1)).coerceIn(0.15f, 1f)
+            streams.forEach { stream ->
+                MultiviewSessionReducer.stableIdentity(stream)?.let { id ->
+                    ui.viewModel.setAudioVolume(id, equalVol)
                 }
-            },
-        )
-        bottomMacros.addView(
-            createMacroBtn("SOLO ACTIVE", COLOR_CYAN_GLASS_TOP, COLOR_CYAN_GLASS_BOTTOM, COLOR_CYAN_SHADOW, COLOR_CYAN_STROKE, "#7CEEFF") {
-                val state = ui.stateProvider()
-                val active = state.activeIdentity
-                    ?: state.streams.firstOrNull()?.let { MultiviewSessionReducer.stableIdentity(it) }
-                state.streams.forEach { stream ->
-                    MultiviewSessionReducer.stableIdentity(stream)?.let { id ->
-                        ui.viewModel.setAudioVolume(id, if (id == active) 1f else 0f)
-                    }
+            }
+        }
+        val soloActiveBtn = createMacroBtn("SOLO ACTIVE", COLOR_CYAN_GLASS_TOP, COLOR_CYAN_GLASS_BOTTOM, COLOR_CYAN_SHADOW, COLOR_CYAN_STROKE, "#7CEEFF") {
+            val state = ui.stateProvider()
+            val active = state.activeIdentity
+                ?: state.streams.firstOrNull()?.let { MultiviewSessionReducer.stableIdentity(it) }
+            state.streams.forEach { stream ->
+                MultiviewSessionReducer.stableIdentity(stream)?.let { id ->
+                    ui.viewModel.setAudioVolume(id, if (id == active) 1f else 0f)
                 }
-            },
-        )
-        bottomMacros.addView(
-            createMacroBtn("REMOVE ALL", COLOR_AMBER_GLASS_TOP, COLOR_AMBER_GLASS_BOTTOM, COLOR_AMBER_SHADOW, COLOR_AMBER_STROKE, "#FF9666") {
-                ui.stateProvider().streams.toList().forEach { stream ->
-                    MultiviewSessionReducer.stableIdentity(stream)?.let { id ->
-                        ui.viewModel.remove(id)
-                    }
+            }
+        }
+        val removeAllBtn = createMacroBtn("REMOVE ALL", COLOR_AMBER_GLASS_TOP, COLOR_AMBER_GLASS_BOTTOM, COLOR_AMBER_SHADOW, COLOR_AMBER_STROKE, "#FF9666") {
+            ui.stateProvider().streams.toList().forEach { stream ->
+                MultiviewSessionReducer.stableIdentity(stream)?.let { id ->
+                    ui.viewModel.remove(id)
                 }
-                onDismiss()
-            },
-        )
-        return bottomMacros
+            }
+            onDismiss()
+        }
+        bottomMacros.addView(muteAllBtn)
+        bottomMacros.addView(equalizeBtn)
+        bottomMacros.addView(soloActiveBtn)
+        bottomMacros.addView(removeAllBtn)
+        return MacroDeckModule(bottomMacros, muteAllBtn, equalizeBtn, soloActiveBtn, removeAllBtn)
     }
 
     private fun createTouchInterceptWrapper(
         context: Context,
         chassis: View,
+        knobView: RotaryKnobView?,
         toolbarView: View,
         toggleButton: View,
         onInteraction: () -> Unit,
@@ -2503,7 +3090,7 @@ object MultiviewStreamDeckDialog {
                 if (isDismissing) return false
                 val rawX = ev.rawX.roundToInt()
                 val rawY = ev.rawY.roundToInt()
-                val insideChassis = isPointInsideView(chassis, rawX, rawY)
+                val insideChassis = isPointInsideView(chassis, rawX, rawY) || (knobView?.containsRawPoint(rawX, rawY) == true)
 
                 when (ev.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {

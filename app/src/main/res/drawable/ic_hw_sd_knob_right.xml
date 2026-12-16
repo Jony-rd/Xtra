@@ -1,0 +1,61 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp"
+    android:height="56dp"
+    android:viewportWidth="28"
+    android:viewportHeight="56">
+    <!-- Cyber SD-Right Knob Blade -->
+    <path
+        android:fillColor="#13172B"
+        android:pathData="M4,2 L17,2 Q27,2 27,12 L27,44 Q27,54 17,54 L4,54 Q1,54 1,51 L1,5 Q1,2 4,2 Z" />
+    <!-- Top glass sheen -->
+    <path
+        android:fillColor="#1C2240"
+        android:pathData="M4,2 L17,2 Q27,2 27,12 L27,19 L1,22 L1,5 Q1,2 4,2 Z" />
+    <!-- Neon purple-cyan blade border -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#A855F7"
+        android:strokeWidth="1.35"
+        android:pathData="M4,2.2 L17,2.2 Q26.6,2.2 26.6,12 L26.6,44 Q26.6,53.8 17,53.8 L4,53.8 Q1.4,53.8 1.4,51 L1.4,5 Q1.4,2.2 4,2.2 Z" />
+    <!-- Top-Right Protruding Rotary Knob Graphic -->
+    <path
+        android:fillColor="#0B0F1E"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.5"
+        android:pathData="M17,16 m-6.5,0 a6.5,6.5 0 1,1 13,0 a6.5,6.5 0 1,1 -13,0" />
+    <!-- Knob multi-color outer tick arc -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#C2FF00"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round"
+        android:pathData="M12.2,12 A6.5,6.5 0 0,1 22,12" />
+    <!-- Knob center cap & notch pointer -->
+    <path
+        android:fillColor="#251847"
+        android:strokeColor="#C084FC"
+        android:strokeWidth="1.1"
+        android:pathData="M17,16 m-3,0 a3,3 0 1,1 6,0 a3,3 0 1,1 -6,0" />
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M16.3,10.2 h1.4 v2.8 h-1.4 z" />
+    <!-- Mini OLED fader bars below knob -->
+    <path
+        android:fillColor="#1A213C"
+        android:strokeColor="#3B4268"
+        android:strokeWidth="0.7"
+        android:pathData="M5,27 h18 a1.5,1.5 0 0 1 1.5,1.5 v19 a1.5,1.5 0 0 1 -1.5,1.5 h-18 a1.5,1.5 0 0 1 -1.5,-1.5 v-19 a1.5,1.5 0 0 1 1.5,-1.5 z" />
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M10.5,31 h11 v2.2 h-11 z" />
+    <path
+        android:fillColor="#C2FF00"
+        android:pathData="M7,36.5 h14.5 v2.2 h-14.5 z" />
+    <path
+        android:fillColor="#A855F7"
+        android:pathData="M13,42 h8.5 v2.2 h-8.5 z" />
+    <!-- Right-edge cyber notch -->
+    <path
+        android:fillColor="#C084FC"
+        android:pathData="M11,5.2 h10 v1.5 h-10 z M11,50 h10 v1.5 h-10 z" />
+</vector>

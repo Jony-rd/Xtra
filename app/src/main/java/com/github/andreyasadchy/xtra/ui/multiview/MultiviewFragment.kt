@@ -52,6 +52,7 @@ import com.github.andreyasadchy.xtra.ui.multiview.ui.MultiviewLayoutMode
 import com.github.andreyasadchy.xtra.ui.multiview.ui.MultiviewLayoutPlan
 import com.github.andreyasadchy.xtra.ui.multiview.ui.MultiviewSlotView
 import com.github.andreyasadchy.xtra.ui.multiview.ui.MultiviewStreamDeckDialog
+import com.github.andreyasadchy.xtra.ui.multiview.ui.StreamDeckKnobSide
 import com.github.andreyasadchy.xtra.ui.player.SleepTimerDialog
 import com.github.andreyasadchy.xtra.ui.player.PlayerSwipeBrightnessViewModel
 import com.github.andreyasadchy.xtra.ui.player.PlayerSwipeGestureController
@@ -115,7 +116,9 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         R.id.pipButton,
         R.id.chatButton,
         R.id.seekToLiveButton,
+        R.id.streamDeckLeftButton,
         R.id.streamDeckButton,
+        R.id.streamDeckRightButton,
         R.id.fillButton,
         R.id.addStreamButton,
         R.id.layoutButton,
@@ -226,7 +229,24 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             Toast.makeText(requireContext(), R.string.multiview_refreshing_live, Toast.LENGTH_SHORT).show()
             true
         }
-        binding.streamDeckButton.setOnClickListener { showStreamDeckPanel() }
+        binding.streamDeckLeftButton.setOnClickListener {
+            showStreamDeckPanel(
+                knobSide = StreamDeckKnobSide.LEFT,
+                toggleButton = binding.streamDeckLeftButton,
+            )
+        }
+        binding.streamDeckRightButton.setOnClickListener {
+            showStreamDeckPanel(
+                knobSide = StreamDeckKnobSide.RIGHT,
+                toggleButton = binding.streamDeckRightButton,
+            )
+        }
+        binding.streamDeckButton.setOnClickListener {
+            showStreamDeckPanel(
+                knobSide = if (isEffectiveLandscape()) StreamDeckKnobSide.RIGHT else StreamDeckKnobSide.NONE,
+                toggleButton = binding.streamDeckButton,
+            )
+        }
         binding.chatHeader.apply {
             minimumHeight = dp(CHAT_HEADER_DP)
             updatePadding(top = 0, bottom = 0)
@@ -869,6 +889,11 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             binding.flipChatLeftButton.alpha = if (state.chatOnLeft) 1f else 0.82f
             binding.flipChatRightButton.alpha = if (!state.chatOnLeft) 1f else 0.82f
         }
+        val showSideDeckButtons = isEffectiveLandscape() &&
+            binding.controlsOverlay.parent !== binding.chatHeader &&
+            state.streams.isNotEmpty()
+        binding.streamDeckLeftButton.isVisible = showSideDeckButtons
+        binding.streamDeckRightButton.isVisible = showSideDeckButtons
         updateChatHealthPill()
     }
 
@@ -1122,9 +1147,17 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         return bottom.takeIf { it > 0 }
     }
 
-    private fun showStreamDeckPanel() {
+    private fun showStreamDeckPanel(
+        knobSide: StreamDeckKnobSide = StreamDeckKnobSide.NONE,
+        toggleButton: View? = null,
+    ) {
         val binding = _binding ?: return
-        if (MultiviewStreamDeckDialog.dismiss()) return
+        val resolvedSide = if (isEffectiveLandscape()) knobSide else StreamDeckKnobSide.NONE
+        if (MultiviewStreamDeckDialog.isShowing()) {
+            val sameSide = MultiviewStreamDeckDialog.activeKnobSide() == resolvedSide
+            MultiviewStreamDeckDialog.dismiss()
+            if (sameSide) return
+        }
         val context = context ?: return
         if (latestState.streams.isEmpty()) return
         lockControls()
@@ -1136,7 +1169,8 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             context = context,
             hostContainer = binding.streamDeckHost,
             toolbarView = binding.controlsOverlay,
-            toggleButton = binding.streamDeckButton,
+            toggleButton = toggleButton ?: binding.streamDeckButton,
+            knobSide = resolvedSide,
             isFloatingWindow = isFloatingWindow,
             anchorBottomPx = anchorBottomPx,
             stateProvider = { latestState },
@@ -1372,6 +1406,9 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             (latestState.chatVisible || isTwoStreamLandscapeChatOff(latestState))
         binding.flipChatLeftButton.isVisible = showFlipButtons
         binding.flipChatRightButton.isVisible = showFlipButtons
+        val showSideDeckButtons = isEffectiveLandscape() && latestState.streams.isNotEmpty()
+        binding.streamDeckLeftButton.isVisible = showSideDeckButtons
+        binding.streamDeckRightButton.isVisible = showSideDeckButtons
         setToolbarButtonSize(56)
         positionVideoToolbar()
     }
@@ -1405,17 +1442,25 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     private fun setToolbarButtonSize(sizeDp: Int) {
         val sizePx = dp(sizeDp)
         val flipWidthPx = (sizePx * 0.43f).roundToInt()
+        val sdSideWidthPx = (sizePx * 0.50f).roundToInt()
         val p = dp(if (sizeDp >= 56) 3 else 2)
         val inChatHeader = sizeDp < 56
         if (inChatHeader) {
             binding.flipChatLeftButton.isVisible = false
             binding.flipChatRightButton.isVisible = false
+            binding.streamDeckLeftButton.isVisible = false
+            binding.streamDeckRightButton.isVisible = false
         }
         for (index in 0 until binding.controlsOverlay.childCount) {
             val child = binding.controlsOverlay.getChildAt(index)
             val isFlipButton = child === binding.flipChatLeftButton || child === binding.flipChatRightButton
-            val targetWidth = if (isFlipButton) flipWidthPx else sizePx
-            val targetPadding = if (isFlipButton) 0 else p
+            val isSideDeckButton = child === binding.streamDeckLeftButton || child === binding.streamDeckRightButton
+            val targetWidth = when {
+                isFlipButton -> flipWidthPx
+                isSideDeckButton -> sdSideWidthPx
+                else -> sizePx
+            }
+            val targetPadding = if (isFlipButton || isSideDeckButton) 0 else p
             val lp = child.layoutParams
             if (lp.width != targetWidth || lp.height != sizePx) {
                 lp.width = targetWidth
