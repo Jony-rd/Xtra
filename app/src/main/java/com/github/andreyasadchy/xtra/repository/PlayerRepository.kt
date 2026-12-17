@@ -1988,7 +1988,7 @@ class PlayerRepository(
                     else -> BadgeImageSize.NORMAL
                 }
             )
-            response.data!!.badges?.mapNotNull {
+            val result = response.data!!.badges?.mapNotNull {
                 it?.setID?.let { setId ->
                     it.version?.let { version ->
                         it.imageURL?.let { url ->
@@ -2005,11 +2005,13 @@ class PlayerRepository(
                     }
                 }
             } ?: emptyList()
+            check(result.isNotEmpty()) { "Empty primary global badges" }
+            result
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             try {
                 val response = graphQLRepository.loadChatBadges(networkLibrary, gqlHeaders, "")
-                response.data!!.badges?.mapNotNull {
+                val result = response.data!!.badges?.mapNotNull {
                     it.setID?.let { setId ->
                         it.version?.let { version ->
                             TwitchBadge(
@@ -2024,6 +2026,8 @@ class PlayerRepository(
                         }
                     }
                 } ?: emptyList()
+                check(result.isNotEmpty()) { "Empty fallback global badges" }
+                result
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (helixHeaders[C.HEADER_TOKEN].isNullOrBlank()) throw Exception()
@@ -2057,7 +2061,9 @@ class PlayerRepository(
                     else -> BadgeImageSize.NORMAL
                 }
             )
-            response.data!!.user?.broadcastBadges?.mapNotNull {
+            val broadcastBadges = response.data?.user?.broadcastBadges
+                ?: throw IllegalStateException("Missing user broadcast badges")
+            val result = broadcastBadges.mapNotNull {
                 it?.setID?.let { setId ->
                     it.version?.let { version ->
                         it.imageURL?.let { url ->
@@ -2073,12 +2079,34 @@ class PlayerRepository(
                         }
                     }
                 }
-            } ?: emptyList()
+            }
+            if (result.isEmpty() && !channelId.isNullOrBlank() && !helixHeaders[C.HEADER_TOKEN].isNullOrBlank()) {
+                val helixFallback = helixRepository.getChannelBadges(networkLibrary, helixHeaders, channelId).data.mapNotNull { set ->
+                    set.setId?.let { setId ->
+                        set.versions?.mapNotNull {
+                            it.id?.let { version ->
+                                TwitchBadge(
+                                    setId = setId,
+                                    version = version,
+                                    url1x = it.url1x,
+                                    url2x = it.url2x,
+                                    url3x = it.url4x,
+                                    url4x = it.url4x
+                                )
+                            }
+                        }
+                    }
+                }.flatten()
+                if (helixFallback.isNotEmpty()) return@withContext helixFallback
+            }
+            result
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             try {
                 val response = graphQLRepository.loadChatBadges(networkLibrary, gqlHeaders, channelLogin)
-                response.data!!.badges?.mapNotNull {
+                val channelBadges = response.data?.user?.broadcastBadges ?: response.data?.badges
+                    ?: throw IllegalStateException("Missing chat channel badges")
+                channelBadges.mapNotNull {
                     it.setID?.let { setId ->
                         it.version?.let { version ->
                             TwitchBadge(
@@ -2092,7 +2120,7 @@ class PlayerRepository(
                             )
                         }
                     }
-                } ?: emptyList()
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (helixHeaders[C.HEADER_TOKEN].isNullOrBlank()) throw Exception()

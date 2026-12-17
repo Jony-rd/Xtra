@@ -12,6 +12,9 @@ class LiveUpdateActionReceiver : BroadcastReceiver() {
             ACTION_UNPIN_PREDICTION -> module.predictionLiveUpdateManager.untrack()
             ACTION_UNPIN_DROPS -> module.dropsLiveUpdateManager.untrack()
             ACTION_CLOSE_CHAT_BUBBLE -> module.chatBubbleManager.close()
+            ACTION_UNPIN_VIP_LIVE -> LiveNotificationNotifier(context).cancelLiveNotification(
+                intent.getStringExtra(EXTRA_CHANNEL_ID),
+            )
         }
     }
 
@@ -19,5 +22,7 @@ class LiveUpdateActionReceiver : BroadcastReceiver() {
         const val ACTION_UNPIN_PREDICTION = "com.github.andreyasadchy.xtra.UNPIN_PREDICTION"
         const val ACTION_UNPIN_DROPS = "com.github.andreyasadchy.xtra.UNPIN_DROPS"
         const val ACTION_CLOSE_CHAT_BUBBLE = "com.github.andreyasadchy.xtra.CLOSE_CHAT_BUBBLE"
+        const val ACTION_UNPIN_VIP_LIVE = "com.github.andreyasadchy.xtra.UNPIN_VIP_LIVE"
+        const val EXTRA_CHANNEL_ID = "channel_id"
     }
 }

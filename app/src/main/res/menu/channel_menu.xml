@@ -3,6 +3,12 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools">
     <item
+        android:id="@+id/toggleVip"
+        android:icon="@drawable/ic_vip_star"
+        android:title="@string/channel_vip_add"
+        app:iconTint="?attr/colorControlNormal"
+        app:showAsAction="always" />
+    <item
         android:id="@+id/toggleNotifications"
         android:icon="@drawable/baseline_notifications_none_black_24"
         android:title="@string/enable_notifications"

@@ -2268,6 +2268,7 @@ object MultiviewStreamDeckDialog {
                 ui.viewModel.playbackCoordinator.seekToLive(identity)
                 performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 text = "LIVE"
+                setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
                 setTextColor(Color.parseColor("#5EEAD4"))
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#7A04181E"))
@@ -2360,28 +2361,32 @@ object MultiviewStreamDeckDialog {
                     setStroke(ui.dp(1), Color.parseColor(fpsStrokeHex))
                 }
             }
+            val isRedAlert: Boolean
             val label: String
             val textHex: String
             val strokeHex: String
             val fillHex: String
             when {
                 health == null -> {
+                    isRedAlert = false
                     label = "--/--"
                     textHex = "#CBD5E1"
                     strokeHex = "#7764748B"
                     fillHex = "#800E1322"
                 }
-                health.isBuffering || health.liveOffsetSeconds >= 20 || (health.bufferSeconds == 0 && !health.isLiveReady) -> {
+                health.isBuffering || health.liveOffsetSeconds >= 7 || (health.bufferSeconds == 0 && !health.isLiveReady) -> {
+                    isRedAlert = true
                     label = if (health.isBuffering && health.liveOffsetSeconds <= 0) {
                         "BUF"
                     } else {
                         "${health.bufferSeconds}/${health.liveOffsetSeconds}s"
                     }
-                    textHex = "#FF7096"
-                    strokeHex = "#CCFF2E63"
-                    fillHex = "#8C260612"
+                    textHex = "#FF4D6D"
+                    strokeHex = "#FFFF1E4D"
+                    fillHex = "#C83B0512"
                 }
-                health.liveOffsetSeconds >= 10 || health.bufferSeconds <= 1 -> {
+                health.liveOffsetSeconds >= 5 || health.bufferSeconds <= 1 -> {
+                    isRedAlert = false
                     val arrow = if (health.isDecreasing && health.bufferSeconds <= 1) "↓" else ""
                     label = "${health.bufferSeconds}$arrow/${health.liveOffsetSeconds}s"
                     textHex = "#FCD34D"
@@ -2389,6 +2394,7 @@ object MultiviewStreamDeckDialog {
                     fillHex = "#8C241604"
                 }
                 else -> {
+                    isRedAlert = false
                     label = "${health.bufferSeconds}/${health.liveOffsetSeconds}s"
                     textHex = "#5EEAD4"
                     strokeHex = "#B300E5FF"
@@ -2397,10 +2403,15 @@ object MultiviewStreamDeckDialog {
             }
             healthPill.text = label
             healthPill.setTextColor(Color.parseColor(textHex))
+            if (isRedAlert) {
+                healthPill.setShadowLayer(ui.dp(7).toFloat(), 0f, 0f, Color.parseColor("#FFFF1E4D"))
+            } else {
+                healthPill.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            }
             healthPill.background = GradientDrawable().apply {
                 setColor(Color.parseColor(fillHex))
                 cornerRadius = ui.dp(4.5f).toFloat()
-                setStroke(ui.dp(1), Color.parseColor(strokeHex))
+                setStroke(ui.dp(if (isRedAlert) 1.5f else 1f), Color.parseColor(strokeHex))
             }
         }
         row1.addView(healthPill)

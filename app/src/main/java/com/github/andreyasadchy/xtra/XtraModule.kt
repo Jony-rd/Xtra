@@ -810,7 +810,14 @@ class XtraModule(private val application: Application) {
     }
 
     val notificationsRepository by lazy {
-        NotificationsRepository(database.shownNotifications(), database.notificationUsers(), database.notificationEvents(), graphQLRepository, helixRepository)
+        NotificationsRepository(
+            shownNotificationsDao = database.shownNotifications(),
+            notificationUsersDao = database.notificationUsers(),
+            notificationEventsDao = database.notificationEvents(),
+            graphQLRepository = graphQLRepository,
+            helixRepository = helixRepository,
+            vipChannelIdsProvider = { com.github.andreyasadchy.xtra.ui.main.VipStreamerStore.getChannelIds(application) },
+        )
     }
 
     val watchStreakReminderStateStore by lazy {

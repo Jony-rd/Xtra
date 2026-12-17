@@ -88,6 +88,41 @@
     <SwitchPreferenceCompat android:defaultValue="true" android:key="live_notification_chat_action" android:title="@string/settings_live_notification_chat_action" app:iconSpaceReserved="false" />
     <SwitchPreferenceCompat android:defaultValue="true" android:key="live_notification_multiview_action" android:title="@string/settings_live_notification_multiview_action" app:iconSpaceReserved="false" />
 
+    <PreferenceCategory
+        android:title="@string/settings_vip_live_alerts"
+        app:iconSpaceReserved="false" />
+    <Preference
+        android:key="live_notification_vip_manage"
+        android:title="@string/settings_vip_live_alerts"
+        android:summary="@string/vip_streamers_manage_summary_empty"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+    <Preference
+        android:key="live_notification_vip_channel_settings"
+        android:title="@string/vip_channel_sound_title"
+        android:summary="@string/vip_channel_sound_summary"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+    <SwitchPreferenceCompat
+        android:defaultValue="true"
+        android:key="live_notification_vip_promoted"
+        android:title="@string/vip_promoted_title"
+        android:summary="@string/vip_promoted_summary"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+    <SwitchPreferenceCompat
+        android:defaultValue="true"
+        android:key="live_notification_vip_lock_top"
+        android:title="@string/vip_lock_top_title"
+        android:summary="@string/vip_lock_top_summary"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+    <Preference
+        android:key="live_notification_vip_island_status"
+        android:title="@string/vip_island_status_title"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
     <PreferenceCategory android:title="@string/settings_live_activities" app:iconSpaceReserved="false" />
     <Preference android:key="prediction_live_updates_page" android:title="@string/prediction_live_updates" android:summary="@string/prediction_live_updates_summary" app:iconSpaceReserved="false" />
     <Preference android:key="drops_live_updates_page" android:title="@string/drops_live_updates" android:summary="@string/drops_live_updates_summary" app:iconSpaceReserved="false" />

@@ -4,6 +4,7 @@
     <string name="tv_browser_remote_hint">Use the D-pad to move the pointer. Press OK to select.</string>
     <string name="notification_downloads_channel_id" translatable="false">xtra_downloads_channel</string>
     <string name="notification_live_channel_id" translatable="false">xtra_live_channel</string>
+    <string name="notification_vip_live_channel_id" translatable="false">xtra_vip_live_channel</string>
     <string name="notification_playback_channel_id" translatable="false">xtra_playback_channel</string>
     <string name="notification_prediction_tracking_channel_id" translatable="false">xtra_prediction_tracking</string>
     <string name="notification_prediction_results_channel_id" translatable="false">xtra_prediction_results</string>
@@ -1894,6 +1895,44 @@ Tap to search everywhere</string>
     <string name="live_notifications_battery_optimization_summary">Persistent mode may be paused during deep sleep. Open Android battery settings for the most reliable background alerts.</string>
     <string name="live_notifications_battery_optimization_unrestricted">Xtra is already allowed to run without battery optimization. Tap to open the app battery settings.</string>
     <string name="live_notifications_battery_optimization_optimized">Android may pause network access during deep sleep. Tap to ask Android to allow unrestricted battery use for Xtra.</string>
+    <string name="notification_vip_live_channel_title">VIP live alerts</string>
+    <string name="vip_live_notification_title">★ VIP · %s is live</string>
+    <string name="vip_live_notification_chip">LIVE · %s</string>
+    <string name="vip_live_notification_badge">★ VIP LIVE</string>
+    <string name="vip_live_notification_unpin">Unpin</string>
+    <string name="settings_vip_live_alerts">VIP live alerts</string>
+    <string name="vip_streamers_manage_title">VIP streamers (%1$d/%2$d)</string>
+    <string name="vip_streamers_manage_summary_empty">Pick up to 3 favorite streamers for custom styled alerts, separate sound, and notch island chip</string>
+    <string name="vip_streamers_manage_summary_filled">%1$s (%2$d/%3$d)</string>
+    <string name="vip_streamers_dialog_subtitle">VIPs get a custom profile-banner alert card, a dedicated sound channel, and stay pinned at the top.</string>
+    <string name="vip_streamers_empty_card">No VIP streamers yet. Add up to 3 favorite channels so you never miss when they go live.</string>
+    <string name="vip_streamers_add">Add VIP streamer</string>
+    <string name="vip_streamers_add_hint">Search or enter Twitch username (e.g. xqc)</string>
+    <string name="vip_streamers_add_from_follows">Or pick from your followed channels</string>
+    <string name="vip_streamers_add_button">Add VIP</string>
+    <string name="vip_streamers_remove">Remove</string>
+    <string name="vip_streamers_test_alert">Test alert</string>
+    <string name="vip_streamers_open_channel">Channel</string>
+    <string name="vip_streamers_slot_badge">★ VIP</string>
+    <string name="vip_streamers_replace_title">VIP list is full (3/3)</string>
+    <string name="vip_streamers_replace_message">Choose a VIP streamer to replace with %s:</string>
+    <string name="vip_streamers_added">%s added to VIP live alerts</string>
+    <string name="vip_streamers_removed">%s removed from VIP live alerts</string>
+    <string name="vip_streamers_lookup_failed">Could not find Twitch channel \"%s\".</string>
+    <string name="vip_streamers_test_sent">Sent VIP test alert for %s</string>
+    <string name="vip_streamers_test_blocked">Enable notifications in Android settings to test VIP alerts.</string>
+    <string name="vip_channel_sound_title">VIP alert sound &amp; popup</string>
+    <string name="vip_channel_sound_summary">Set a custom ringtone/sound and heads-up popup just for VIP streamers</string>
+    <string name="vip_promoted_title">Show VIP in status bar Live Update chip</string>
+    <string name="vip_promoted_summary">Displays a colored live pill on the Android 16 notch/status bar when a VIP goes live</string>
+    <string name="vip_lock_top_title">Keep VIP alert pinned at top</string>
+    <string name="vip_lock_top_summary">Locks VIP live notifications at the top of the panel until you open or unpin them</string>
+    <string name="vip_island_status_title">Android 16 Live Update access</string>
+    <string name="vip_island_status_available">Live Update notch chip is active for VIP alerts</string>
+    <string name="vip_island_status_disabled">Tap to allow Live Updates in Android settings for the notch chip</string>
+    <string name="vip_island_status_android">Status-bar Live Update chip requires Android 16 or newer</string>
+    <string name="channel_vip_add">Add to VIP alerts</string>
+    <string name="channel_vip_remove">Remove from VIP alerts</string>
     <string name="settings_live_activities">Live activities</string>
     <string name="settings_rich_live_notifications">Rich live notifications</string>
     <string name="settings_rich_live_notifications_summary">Show a stream preview or avatar in live alerts when an image is available.</string>

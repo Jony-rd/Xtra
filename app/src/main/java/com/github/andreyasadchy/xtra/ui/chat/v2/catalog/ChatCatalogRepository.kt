@@ -164,6 +164,10 @@ class ChatCatalogRepository(
     private val failedPersonalEmoteSets = LinkedHashMap<String, Long>(16, 0.75f, true)
     private var networkProvidersObserved = emptySet<Provider>()
     private val networkEmoteScopesObserved = mutableMapOf<Provider, MutableSet<ChatEmoteScope>>()
+    private var globalBadges: Map<String, ChatCatalogBadge> = emptyMap()
+    private var channelBadges: Map<String, ChatCatalogBadge> = emptyMap()
+    private var observedGlobalBadges = false
+    private var observedChannelBadges = false
     private var runtimeDecorations = ChatDecorationSnapshot()
     private var pendingDecorationUpdates = ArrayList<ChatDecorationUpdate>()
     private var decorationPublishJob: Job? = null
@@ -428,7 +432,8 @@ class ChatCatalogRepository(
                             cacheBadgeConfigFingerprint = cached.badgeConfigFingerprint
                             val cachedSnapshot = cached.snapshot
                             val cachedBadgesSettled = !source.hasIndependentBadgeProvider ||
-                                    (cached.badgesFetchedAtMs > 0L &&
+                                    (cachedSnapshot.badges.isNotEmpty() &&
+                                            cached.badgesFetchedAtMs > 0L &&
                                             isFresh(cached.badgesFetchedAtMs, cacheFreshnessMs) &&
                                             cached.badgeConfigFingerprint == source.catalogConfigFingerprint)
                             if (networkProvidersObserved.isEmpty() && networkEmoteScopesObserved.isEmpty()) {
@@ -788,26 +793,63 @@ class ChatCatalogRepository(
         synchronized(this@ChatCatalogRepository) {
             if (closed || requestGeneration != generation) return@synchronized
             if (result != null) {
-                networkProvidersObserved = networkProvidersObserved + Provider.BADGES
-                badgesFetchedAtMs = System.currentTimeMillis()
-                cacheBadgeConfigFingerprint = source.catalogConfigFingerprint
                 val currentState = _state.value
                 val current = currentState.snapshot
-                val next = current.copy(
-                    revision = current.revision + 1,
-                    badges = result.value,
-                )
+                val mergedBadges = if (result.isScoped) {
+                    if (result.global is ScopeUpdate.Success) {
+                        globalBadges = result.global.value
+                        observedGlobalBadges = true
+                    }
+                    if (result.channel is ScopeUpdate.Success) {
+                        channelBadges = result.channel.value
+                        observedChannelBadges = true
+                    }
+                    if (observedGlobalBadges && observedChannelBadges) {
+                        globalBadges + channelBadges
+                    } else {
+                        current.badges + globalBadges + channelBadges
+                    }
+                } else {
+                    result.value
+                }
+                val badgesChanged = mergedBadges != current.badges
+                val fullySettled = !result.hasFailedScope
+                networkProvidersObserved = networkProvidersObserved + Provider.BADGES
+                if (fullySettled) {
+                    badgesFetchedAtMs = System.currentTimeMillis()
+                    cacheBadgeConfigFingerprint = source.catalogConfigFingerprint
+                }
+                val next = if (badgesChanged) {
+                    current.copy(
+                        revision = current.revision + 1,
+                        badges = mergedBadges,
+                    )
+                } else {
+                    current
+                }
+                val upgradeRows = forceRefreshRevision != null ||
+                    (badgesChanged && (currentState.badgesSettled || current.revision > 0L))
                 _state.value = currentState.copy(
                     snapshot = next,
-                    badgesSettled = true,
+                    badgesSettled = currentState.badgesSettled || fullySettled,
+                    refreshFailed = if (fullySettled) currentState.refreshFailed else true,
                     forceRefreshRevision = currentState.forceRefreshRevision +
-                            if (forceRefreshRevision != null) 1L else 0L,
+                            if (upgradeRows) 1L else 0L,
                 )
-                enqueuePersistence(next)
-                badgeRefreshJob = null
+                if (badgesChanged || fullySettled) enqueuePersistence(next)
+                badgeRefreshJob = if (fullySettled) {
+                    null
+                } else {
+                    launchBadgeRefresh(
+                        requestGeneration,
+                        attempt + 1,
+                        retryDelay(attempt),
+                        force = false,
+                        forceRefreshRevision = forceRefreshRevision,
+                    )
+                }
             } else {
                 _state.value = _state.value.copy(
-                    badgesSettled = true,
                     refreshFailed = true,
                 )
                 badgeRefreshJob = launchBadgeRefresh(
@@ -893,6 +935,7 @@ class ChatCatalogRepository(
         } == true
 
     private fun isBadgeCacheFresh(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (_state.value.snapshot.badges.isEmpty()) return false
         val fetchedAt = badgesFetchedAtMs ?: return false
         if (cacheBadgeConfigFingerprint != source.catalogConfigFingerprint) return false
         return isFresh(fetchedAt, cacheFreshnessMs, nowMs)

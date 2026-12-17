@@ -87,6 +87,7 @@ class NotificationsRepository(
     private val graphQLRepository: GraphQLRepository,
     private val helixRepository: HelixRepository,
     private val liveNotificationStreamsProvider: LiveNotificationStreamsProvider? = null,
+    private val vipChannelIdsProvider: () -> Set<String> = { emptySet() },
 ) {
 
     private val liveNotificationDeduplicator = LiveNotificationDeduplicator(shownNotificationsDao)
@@ -103,7 +104,8 @@ class NotificationsRepository(
     ): List<Stream> = withContext(Dispatchers.IO) {
         val list = mutableListOf<Stream>()
         var apiUsed = "none"
-        val notificationIds = notificationUsersDao.getAll().map { it.channelId }
+        val vipIds = vipChannelIdsProvider()
+        val notificationIds = (notificationUsersDao.getAll().map { it.channelId } + vipIds).distinct()
         if (isLiveNotificationBaselineAuthenticationMissing(
                 cachedChannelCount = notificationIds.size,
                 gqlHeaders = gqlHeaders,
@@ -346,6 +348,7 @@ class NotificationsRepository(
 
     private suspend fun gqlQueryLoad(networkLibrary: String?, gqlHeaders: Map<String, String>): List<Stream> {
         val list = mutableListOf<Stream>()
+        val vipIds = vipChannelIdsProvider()
         var offset: String? = null
         do {
             val response = graphQLRepository.loadQueryUserFollowedStreams(networkLibrary, gqlHeaders, 100, offset)
@@ -385,7 +388,7 @@ class NotificationsRepository(
                     val streamId = stream.id?.takeIf { id -> id.isNotBlank() } ?: return@let null
                     val createdAt = stream.createdAt?.toString()?.takeIf { value -> value.isNotBlank() }
                         ?: return@let null
-                    if (it.self?.follower?.notificationSettings?.isEnabled == true) {
+                    if (it.self?.follower?.notificationSettings?.isEnabled == true || it.id in vipIds) {
                         Stream(
                             id = streamId,
                             channelId = it.id,

@@ -49,9 +49,22 @@ import com.github.andreyasadchy.xtra.ui.common.installPagerSortBar
 import com.github.andreyasadchy.xtra.ui.common.dispatchPagerScrollState
 import com.github.andreyasadchy.xtra.ui.download.DownloadDialog
 import com.github.andreyasadchy.xtra.ui.game.GamePagerFragmentDirections
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import androidx.core.graphics.ColorUtils
+import androidx.core.view.MenuItemCompat
+import com.github.andreyasadchy.xtra.XtraApp
+import com.github.andreyasadchy.xtra.model.NotificationUser
 import com.github.andreyasadchy.xtra.ui.login.TwitchWebLoginActivity
+import com.github.andreyasadchy.xtra.ui.main.LiveNotificationNotifier
 import com.github.andreyasadchy.xtra.ui.main.LiveNotificationScheduler
 import com.github.andreyasadchy.xtra.ui.main.MainActivity
+import com.github.andreyasadchy.xtra.ui.main.VipStreamerEntry
+import com.github.andreyasadchy.xtra.ui.main.VipStreamerStore
+import com.github.andreyasadchy.xtra.ui.main.VipStreamersDialog
+import com.github.andreyasadchy.xtra.ui.main.VipUpsertResult
+import com.github.andreyasadchy.xtra.ui.multiview.ui.StreamerPaletteCache
 import com.github.andreyasadchy.xtra.ui.search.SearchPagerFragmentDirections
 import com.github.andreyasadchy.xtra.ui.settings.SettingsActivity
 import com.github.andreyasadchy.xtra.ui.settings.setTabCustomizationLongPress
@@ -62,6 +75,7 @@ import com.github.andreyasadchy.xtra.util.getAlertDialogBuilder
 import com.github.andreyasadchy.xtra.util.prefs
 import com.github.andreyasadchy.xtra.util.tokenPrefs
 import com.google.android.material.appbar.AppBarLayout
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.tabs.TabLayout
 import com.google.android.material.tabs.TabLayoutMediator
 import kotlinx.coroutines.flow.collectLatest
@@ -203,8 +217,18 @@ class ChannelPagerFragment : BaseNetworkFragment(), Scrollable, FragmentHost {
             toolbar.menu.findItem(R.id.login).title = if (isLoggedIn) getString(R.string.log_out) else getString(R.string.log_in)
             profileShare.setOnClickListener { toolbar.menu.performIdentifierAction(R.id.share, 0) }
             profileFollow.setOnClickListener { toolbar.menu.performIdentifierAction(R.id.followButton, 0) }
+            vipBadgeChip.setOnClickListener {
+                VipStreamersDialog.show(requireContext(), viewLifecycleOwner.lifecycleScope) {
+                    updateVipUiState()
+                }
+            }
+            updateVipUiState()
             toolbar.setOnMenuItemClickListener { menuItem ->
                 when (menuItem.itemId) {
+                    R.id.toggleVip -> {
+                        handleVipToggle()
+                        true
+                    }
                     R.id.toggleNotifications -> {
                         viewModel.notificationsEnabled.value?.let {
                             if (it) {
@@ -706,6 +730,17 @@ class ChannelPagerFragment : BaseNetworkFragment(), Scrollable, FragmentHost {
                     }
                 }
             }
+            if (stream != null) {
+                VipStreamerStore.updateProfileMetadata(
+                    context = requireContext(),
+                    channelId = stream.channelId ?: args.channelId,
+                    channelLogin = stream.channelLogin ?: args.channelLogin,
+                    channelName = stream.channelName ?: args.channelName,
+                    channelImageUrl = stream.channelImage ?: args.channelImage,
+                    bannerImageUrl = viewModel.user.value?.bannerImageURL,
+                )
+            }
+            updateVipUiState()
         }
     }
 
@@ -792,8 +827,119 @@ class ChannelPagerFragment : BaseNetworkFragment(), Scrollable, FragmentHost {
                 userType.visibility = View.GONE
             }
             updateCompactHero()
+            VipStreamerStore.updateProfileMetadata(
+                context = requireContext(),
+                channelId = user.id ?: args.channelId,
+                channelLogin = user.login ?: args.channelLogin,
+                channelName = user.name ?: args.channelName,
+                channelImageUrl = user.profileImage ?: args.channelImage,
+                bannerImageUrl = user.bannerImageURL,
+            )
+            updateVipUiState()
             if (args.updateLocal) {
                 viewModel.updateLocalUser(requireContext().prefs().getString(C.NETWORK_LIBRARY, C.OKHTTP), requireContext().filesDir.path, user)
+            }
+        }
+    }
+
+    private fun resolvedVipEntry(): VipStreamerEntry? {
+        val user = viewModel.user.value
+        val stream = viewModel.stream.value
+        val id = user?.id?.takeIf { it.isNotBlank() }
+            ?: stream?.channelId?.takeIf { it.isNotBlank() }
+            ?: args.channelId?.takeIf { it.isNotBlank() }
+            ?: return null
+        return VipStreamerEntry(
+            channelId = id,
+            channelLogin = user?.login ?: stream?.channelLogin ?: args.channelLogin,
+            channelName = user?.name ?: stream?.channelName ?: args.channelName,
+            channelImageUrl = user?.profileImage ?: stream?.channelImage ?: args.channelImage,
+            bannerImageUrl = user?.bannerImageURL,
+        )
+    }
+
+    private fun updateVipUiState() {
+        val currentBinding = _binding ?: return
+        val context = requireContext()
+        val channelId = viewModel.user.value?.id ?: viewModel.stream.value?.channelId ?: args.channelId
+        val channelLogin = viewModel.user.value?.login ?: viewModel.stream.value?.channelLogin ?: args.channelLogin
+        val vipEntry = VipStreamerStore.find(context, channelId, channelLogin)
+        val isVip = vipEntry != null
+        val displaySeed = vipEntry?.displayTitle()
+            ?: viewModel.user.value?.name
+            ?: args.channelName
+            ?: channelLogin
+            ?: "vip"
+        val avatarUrl = viewModel.user.value?.profileImage ?: args.channelImage
+        val bannerUrl = viewModel.user.value?.bannerImageURL ?: vipEntry?.bannerImageUrl
+        val palette = StreamerPaletteCache.getCached(avatarUrl, bannerUrl)
+            ?: StreamerPaletteCache.fallback(displaySeed)
+
+        currentBinding.vipBadgeChip.isVisible = isVip
+        if (isVip) {
+            val dp = resources.displayMetrics.density
+            currentBinding.vipBadgeChip.background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(
+                    ColorUtils.setAlphaComponent(palette.primary, 240),
+                    ColorUtils.setAlphaComponent(palette.secondary, 240),
+                ),
+            ).apply {
+                cornerRadius = 999f
+                setStroke((1 * dp).toInt().coerceAtLeast(1), ColorUtils.setAlphaComponent(palette.highlight, 220))
+            }
+        }
+
+        currentBinding.toolbar.menu.findItem(R.id.toggleVip)?.let { item ->
+            item.isVisible = !channelId.isNullOrBlank()
+            item.title = getString(if (isVip) R.string.channel_vip_remove else R.string.channel_vip_add)
+            val tintColor = if (isVip) {
+                palette.primary
+            } else {
+                MaterialColors.getColor(
+                    currentBinding.toolbar,
+                    androidx.appcompat.R.attr.colorControlNormal,
+                    Color.GRAY,
+                )
+            }
+            MenuItemCompat.setIconTintList(item, ColorStateList.valueOf(tintColor))
+        }
+    }
+
+    private fun handleVipToggle() {
+        val context = requireContext()
+        val entry = resolvedVipEntry() ?: return
+        val existing = VipStreamerStore.find(context, entry.channelId, entry.channelLogin)
+        if (existing != null) {
+            VipStreamerStore.remove(context, existing.channelId, existing.channelLogin)
+            LiveNotificationNotifier(context).cancelLiveNotification(existing.channelId)
+            Toast.makeText(context, getString(R.string.vip_streamers_removed, existing.displayTitle()), Toast.LENGTH_SHORT).show()
+            updateVipUiState()
+            return
+        }
+
+        fun onAdded(added: VipStreamerEntry) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                (context.applicationContext as? XtraApp)?.xtraModule?.notificationsRepository?.saveUser(
+                    NotificationUser(added.channelId),
+                )
+            }
+            if (context.prefs().getBoolean(C.LIVE_NOTIFICATIONS_ENABLED, false)) {
+                LiveNotificationScheduler.requestImmediateReconciliation(
+                    context.applicationContext,
+                    reason = "vip_streamers_updated",
+                )
+            }
+            Toast.makeText(context, getString(R.string.vip_streamers_added, added.displayTitle()), Toast.LENGTH_SHORT).show()
+            updateVipUiState()
+        }
+
+        when (val result = VipStreamerStore.addOrUpdate(context, entry)) {
+            is VipUpsertResult.Success -> onAdded(entry)
+            is VipUpsertResult.LimitReached -> {
+                VipStreamersDialog.showReplaceDialog(context, result.existing, entry) {
+                    onAdded(entry)
+                }
             }
         }
     }

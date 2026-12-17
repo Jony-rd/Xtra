@@ -19,7 +19,6 @@ import com.github.andreyasadchy.xtra.util.prefs
 import com.github.andreyasadchy.xtra.util.tokenPrefs
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -218,12 +217,53 @@ class TwitchChatCatalogSource(
         val network = context.prefs().getString(C.NETWORK_LIBRARY, C.OKHTTP)
         val helix = TwitchApiHelper.getHelixHeaders(context)
         val gql = TwitchApiHelper.getGQLHeaders(context, true)
-        provider {
-            val global = GlobalBadgeCache.get(GlobalCatalogKey.TWITCH_BADGES, force = force) {
-                playerRepository.loadGlobalBadges(network, helix, gql, "4")
+        supervisorScope {
+            val globalDeferred = async {
+                try {
+                    val badges = withTimeoutOrNull(BADGE_PROVIDER_TIMEOUT_MS) {
+                        GlobalBadgeCache.get(GlobalCatalogKey.TWITCH_BADGES, force = force) {
+                            playerRepository.loadGlobalBadges(network, helix, gql, "4").also { list ->
+                                check(list.isNotEmpty()) { "Twitch global badges are unavailable" }
+                            }
+                        }
+                    } ?: throw IOException("Timed out loading Twitch global badges")
+                    val mapped = badges.associateBy { "${it.setId}:${it.version}" }.mapValues { (_, badge) -> badge.toCatalog() }
+                    check(mapped.isNotEmpty()) { "Twitch global badges map is empty" }
+                    ScopeUpdate.Success(mapped)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    ScopeUpdate.Failed
+                }
             }
-            val channel = playerRepository.loadChannelBadges(network, helix, gql, channelId, channelLogin, "4")
-            (global + channel).associateBy { "${it.setId}:${it.version}" }.mapValues { (_, badge) -> badge.toCatalog() }
+            val channelDeferred = async {
+                try {
+                    val badges = withTimeoutOrNull(BADGE_PROVIDER_TIMEOUT_MS) {
+                        playerRepository.loadChannelBadges(network, helix, gql, channelId, channelLogin, "4")
+                    } ?: throw IOException("Timed out loading Twitch channel badges")
+                    val mapped = badges.associateBy { "${it.setId}:${it.version}" }.mapValues { (_, badge) -> badge.toCatalog() }
+                    ScopeUpdate.Success(mapped)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    ScopeUpdate.Failed
+                }
+            }
+            val globalScope = globalDeferred.await()
+            val channelScope = channelDeferred.await()
+            if (globalScope is ScopeUpdate.Failed && channelScope is ScopeUpdate.Failed) {
+                null
+            } else {
+                val combined = buildMap {
+                    if (globalScope is ScopeUpdate.Success) putAll(globalScope.value)
+                    if (channelScope is ScopeUpdate.Success) putAll(channelScope.value)
+                }
+                ChatCatalogProviderUpdate(
+                    value = combined,
+                    global = globalScope,
+                    channel = channelScope,
+                )
+            }
         }
     }
 
@@ -630,6 +670,7 @@ class TwitchChatCatalogSource(
     private companion object {
         const val PROVIDER_TIMEOUT_MS = 8_000L
         const val TWITCH_EMOTE_TIMEOUT_MS = 10_000L
+        const val BADGE_PROVIDER_TIMEOUT_MS = 12_000L
     }
 }
 

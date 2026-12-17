@@ -905,28 +905,32 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             return
         }
         val health = viewModel.playbackCoordinator.liveHealthSnapshot()[currentChatIdentity]
+        val isRedAlert: Boolean
         val label: String
         val textHex: String
         val strokeHex: String
         val fillHex: String
         when {
             health == null -> {
+                isRedAlert = false
                 label = "--/--"
                 textHex = "#CBD5E1"
                 strokeHex = "#7764748B"
                 fillHex = "#800E1322"
             }
-            health.isBuffering || health.liveOffsetSeconds >= 20 || (health.bufferSeconds == 0 && !health.isLiveReady) -> {
+            health.isBuffering || health.liveOffsetSeconds >= 7 || (health.bufferSeconds == 0 && !health.isLiveReady) -> {
+                isRedAlert = true
                 label = if (health.isBuffering && health.liveOffsetSeconds <= 0) {
                     "BUF"
                 } else {
                     "${health.bufferSeconds}/${health.liveOffsetSeconds}s"
                 }
-                textHex = "#FF7096"
-                strokeHex = "#CCFF2E63"
-                fillHex = "#8C260612"
+                textHex = "#FF4D6D"
+                strokeHex = "#FFFF1E4D"
+                fillHex = "#C83B0512"
             }
-            health.liveOffsetSeconds >= 10 || health.bufferSeconds <= 1 -> {
+            health.liveOffsetSeconds >= 5 || health.bufferSeconds <= 1 -> {
+                isRedAlert = false
                 val arrow = if (health.isDecreasing && health.bufferSeconds <= 1) "↓" else ""
                 label = "${health.bufferSeconds}$arrow/${health.liveOffsetSeconds}s"
                 textHex = "#FCD34D"
@@ -934,6 +938,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
                 fillHex = "#8C241604"
             }
             else -> {
+                isRedAlert = false
                 label = "${health.bufferSeconds}/${health.liveOffsetSeconds}s"
                 textHex = "#5EEAD4"
                 strokeHex = "#B300E5FF"
@@ -944,15 +949,21 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             isVisible = true
             text = label
             setTextColor(Color.parseColor(textHex))
+            if (isRedAlert) {
+                setShadowLayer(dp(7).toFloat(), 0f, 0f, Color.parseColor("#FFFF1E4D"))
+            } else {
+                setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            }
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(fillHex))
                 cornerRadius = dp(4.5f).toFloat()
-                setStroke(dp(1), Color.parseColor(strokeHex))
+                setStroke(dp(if (isRedAlert) 1.5f else 1f), Color.parseColor(strokeHex))
             }
             setOnClickListener {
                 viewModel.playbackCoordinator.seekToLive(currentChatIdentity)
                 performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 text = "LIVE"
+                setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
                 setTextColor(Color.parseColor("#5EEAD4"))
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#7A04181E"))

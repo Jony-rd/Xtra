@@ -42,4 +42,39 @@ class LiveNotificationNotifierTest {
             ),
         )
     }
+
+    @Test
+    fun vipNotificationCardAppendsUnpinAndCapsActionsAtThree() {
+        assertEquals(
+            listOf(
+                LiveNotificationActionType.WATCH,
+                LiveNotificationActionType.LISTEN,
+                LiveNotificationActionType.UNPIN,
+            ),
+            resolveLiveNotificationActions(
+                showWatch = true,
+                showListen = true,
+                showMultiview = true,
+                isVip = true,
+            ),
+        )
+        assertEquals(
+            listOf(LiveNotificationActionType.WATCH, LiveNotificationActionType.UNPIN),
+            resolveLiveNotificationActions(
+                showWatch = true,
+                showListen = false,
+                showMultiview = false,
+                isVip = true,
+            ),
+        )
+        assertEquals(
+            listOf(LiveNotificationActionType.UNPIN),
+            resolveLiveNotificationActions(
+                showWatch = false,
+                showListen = false,
+                showMultiview = false,
+                isVip = true,
+            ),
+        )
+    }
 }

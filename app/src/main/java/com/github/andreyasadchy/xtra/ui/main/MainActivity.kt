@@ -1501,6 +1501,7 @@ class MainActivity : AppCompatActivity() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(KEY_VIDEO)
                 }?.let {
+                    LiveNotificationNotifier(this).cancelLiveNotification(it.channelId)
                     startStream(it)
                 }
             }
@@ -1511,6 +1512,7 @@ class MainActivity : AppCompatActivity() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(KEY_VIDEO)
                 }?.let {
+                    LiveNotificationNotifier(this).cancelLiveNotification(it.channelId)
                     startStream(it, audioOnly = true)
                 }
             }
@@ -1521,6 +1523,7 @@ class MainActivity : AppCompatActivity() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(KEY_VIDEO)
                 }?.let {
+                    LiveNotificationNotifier(this).cancelLiveNotification(it.channelId)
                     startStream(it, openChat = true)
                 }
             }
@@ -1532,6 +1535,7 @@ class MainActivity : AppCompatActivity() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(KEY_VIDEO)
                 }?.let { stream ->
+                    LiveNotificationNotifier(this).cancelLiveNotification(stream.channelId)
                     binding.root.post {
                         if (!isFinishing && !isDestroyed) {
                             MultiviewLaunchHelper.openMultiview(this, stream)

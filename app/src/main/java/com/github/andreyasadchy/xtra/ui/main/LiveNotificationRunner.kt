@@ -98,7 +98,10 @@ class LiveNotificationRunner(
         helixRepository = module.helixRepository,
         networkLibrary = { applicationContext.prefs().getString(C.NETWORK_LIBRARY, C.OKHTTP) },
         helixHeaders = { TwitchApiHelper.getHelixHeaders(applicationContext) },
-        channelIds = { module.notificationsRepository.getNotificationUserIds() },
+        channelIds = {
+            (module.notificationsRepository.getNotificationUserIds() +
+                VipStreamerStore.getChannelIds(applicationContext)).distinct()
+        },
         scope = scope,
         onStreamOnline = {
             requestImmediateReconciliation("eventsub_online")

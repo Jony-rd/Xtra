@@ -58,8 +58,11 @@ import com.github.andreyasadchy.xtra.ui.appearance.AppearanceRepository
 import com.github.andreyasadchy.xtra.ui.appearance.DEFAULT_BACKGROUND_VISIBILITY
 import com.github.andreyasadchy.xtra.ui.appearance.PlayerBackgroundMode
 import com.github.andreyasadchy.xtra.ui.following.overview.FollowingOverviewSections
+import com.github.andreyasadchy.xtra.ui.main.LiveNotificationNotifier
 import com.github.andreyasadchy.xtra.ui.main.LiveNotificationScheduler
 import com.github.andreyasadchy.xtra.ui.main.LiveNotificationService
+import com.github.andreyasadchy.xtra.ui.main.VipStreamerStore
+import com.github.andreyasadchy.xtra.ui.main.VipStreamersDialog
 import com.github.andreyasadchy.xtra.ui.main.WatchStreakReminderNotifier
 import com.github.andreyasadchy.xtra.repository.WatchStreakReminderStateStore
 import com.github.andreyasadchy.xtra.ui.settings.SettingsViewModel.Companion.SettingsViewModelFactory
@@ -427,6 +430,7 @@ class SettingsFragment : MaterialPreferenceFragment() {
         updateLiveNotificationServiceNotification()
         updateLiveNotificationTroubleshooting()
         updateWatchStreakProtectionSummary()
+        updateVipLiveAlertPreferences()
     }
 
     private fun updateWatchStreakProtectionSummary() {
@@ -1118,6 +1122,9 @@ class SettingsFragment : MaterialPreferenceFragment() {
         if (settingsScreen == SCREEN_PREDICTION_LIVE_UPDATES || settingsScreen == SCREEN_DROPS_LIVE_UPDATES) {
             configureLiveUpdateSettings()
         }
+        if (settingsScreen == SCREEN_LIVE_NOTIFICATIONS) {
+            configureVipLiveAlertPreferences()
+        }
         findPreference<Preference>("prediction_live_updates_page")?.setOnPreferenceClickListener {
             findNavController().navigate(R.id.action_global_predictionLiveUpdateSettingsFragment)
             true
@@ -1126,6 +1133,53 @@ class SettingsFragment : MaterialPreferenceFragment() {
             findNavController().navigate(R.id.action_global_dropsLiveUpdateSettingsFragment)
             true
         }
+    }
+
+    private fun configureVipLiveAlertPreferences() {
+        findPreference<Preference>("live_notification_vip_manage")?.setOnPreferenceClickListener {
+            VipStreamersDialog.show(requireContext(), viewLifecycleOwner.lifecycleScope) {
+                updateVipLiveAlertPreferences()
+            }
+            true
+        }
+        findPreference<Preference>("live_notification_vip_channel_settings")?.setOnPreferenceClickListener {
+            LiveNotificationNotifier(requireContext()).ensureVipNotificationChannel()
+            openChannelNotificationSettings(R.string.notification_vip_live_channel_id)
+            true
+        }
+        findPreference<Preference>("live_notification_vip_island_status")?.setOnPreferenceClickListener {
+            openPromotionSettings(::openNotificationSettings)
+            true
+        }
+        updateVipLiveAlertPreferences()
+    }
+
+    private fun updateVipLiveAlertPreferences() {
+        if (settingsScreen != SCREEN_LIVE_NOTIFICATIONS) return
+        val vips = VipStreamerStore.getAll(requireContext())
+        findPreference<Preference>("live_notification_vip_manage")?.apply {
+            title = getString(R.string.vip_streamers_manage_title, vips.size, VipStreamerStore.MAX_VIP_STREAMERS)
+            summary = if (vips.isEmpty()) {
+                getString(R.string.vip_streamers_manage_summary_empty)
+            } else {
+                getString(
+                    R.string.vip_streamers_manage_summary_filled,
+                    vips.joinToString(", ") { it.displayTitle() },
+                    vips.size,
+                    VipStreamerStore.MAX_VIP_STREAMERS,
+                )
+            }
+        }
+        val supported = Build.VERSION.SDK_INT >= 36
+        val promotionAllowed = supported &&
+            NotificationManagerCompat.from(requireContext()).canPostPromotedNotifications()
+        findPreference<Preference>("live_notification_vip_island_status")?.summary = getString(
+            when {
+                !supported -> R.string.vip_island_status_android
+                !promotionAllowed -> R.string.vip_island_status_disabled
+                else -> R.string.vip_island_status_available
+            },
+        )
     }
 
     private fun configureLiveUpdateSettings() {

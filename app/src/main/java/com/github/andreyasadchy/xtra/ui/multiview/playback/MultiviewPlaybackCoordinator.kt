@@ -303,10 +303,11 @@ class MultiviewPlaybackCoordinator(
             ) ||
             player.playbackState == Player.STATE_IDLE ||
             player.playbackState == Player.STATE_ENDED ||
-            liveOffsetMs >= 12_000L
+            liveOffsetMs >= MANUAL_RELOAD_LIVE_OFFSET_MS
 
         if (needsReload) {
             slot.catchUpReloadAttemptedForSource = true
+            slot.lastCatchUpReloadRealtimeMs = SystemClock.elapsedRealtime()
             slot.reloadRequired = true
             start(slot, force = true)
             return
@@ -326,8 +327,9 @@ class MultiviewPlaybackCoordinator(
                 delay(2_500L)
                 if (!isActive || slots[slot.identity] !== slot) return@launch
                 val postSeekOffset = currentLiveOffsetMs(slot.player) ?: 0L
-                if (postSeekOffset >= 12_000L && !slot.catchUpReloadAttemptedForSource) {
+                if (postSeekOffset >= MANUAL_RELOAD_LIVE_OFFSET_MS) {
                     slot.catchUpReloadAttemptedForSource = true
+                    slot.lastCatchUpReloadRealtimeMs = SystemClock.elapsedRealtime()
                     slot.reloadRequired = true
                     start(slot, force = true)
                 }
@@ -800,11 +802,12 @@ class MultiviewPlaybackCoordinator(
                         if (seekAllowed) {
                             slot.lastIntentionalSeekRealtimeMs = now
                             player.seekToDefaultPosition()
-                        } else if (slot.liveCatchUpTracker.isSuppressed() &&
-                            liveOffsetMs >= 20_000L &&
-                            !slot.catchUpReloadAttemptedForSource
+                        } else if (liveOffsetMs >= AUTO_CATCH_UP_RELOAD_LIVE_OFFSET_MS &&
+                            (!slot.catchUpReloadAttemptedForSource ||
+                                now - slot.lastCatchUpReloadRealtimeMs >= AUTO_CATCH_UP_RELOAD_COOLDOWN_MS)
                         ) {
                             slot.catchUpReloadAttemptedForSource = true
+                            slot.lastCatchUpReloadRealtimeMs = now
                             slot.reloadRequired = true
                             start(slot, force = true)
                         }
@@ -1048,8 +1051,12 @@ class MultiviewPlaybackCoordinator(
         slot.liveCatchUpTracker.reset()
         slot.recoveringBehindLiveWindow = false
         releaseActiveMediaItem(slot)
+        if (force || slot.reloadRequired) {
+            slot.continuityStore = TwitchHlsPlaylistContinuityStore()
+        }
         if (force) {
             slot.player.stop()
+            slot.player.clearMediaItems()
             slot.hasMediaSource = false
             slot.reloadRequired = false
         }
@@ -2449,13 +2456,14 @@ class MultiviewPlaybackCoordinator(
         var livePriorityCatchUpJob: Job? = null
         val liveCatchUpTracker = LivePriorityCatchUpTracker()
         var catchUpReloadAttemptedForSource: Boolean = false
+        var lastCatchUpReloadRealtimeMs: Long = Long.MIN_VALUE
         var seekVerifyJob: Job? = null
         var lastIntentionalSeekRealtimeMs: Long = Long.MIN_VALUE
         var vaftAvoidanceJob: Job? = null
         var primaryRestoreJob: Job? = null
         var bufferingUiJob: Job? = null
         var bufferingWatchdogJob: Job? = null
-        val continuityStore = TwitchHlsPlaylistContinuityStore()
+        var continuityStore = TwitchHlsPlaylistContinuityStore()
         var hlsFactory: StreamHlsMediaSourceFactory? = null
         var configurationFingerprint: String? = null
         var sourceGeneration: Long = 0L
@@ -2606,6 +2614,9 @@ class MultiviewPlaybackCoordinator(
         private val RETRY_DELAYS_MS = longArrayOf(1_500L, 3_000L, 6_000L, 12_000L, 20_000L, 30_000L)
         private const val MULTIVARIANT_PLAYLIST_REGEX = "^usher\\.ttvnw\\.net$"
         private const val MEDIA_PLAYLIST_REGEX = "^(?:[a-z0-9-]+\\.playlist\\.(?:live-video|ttvnw)\\.net|video-weaver\\.[a-z0-9-]+\\.hls\\.ttvnw\\.net)$"
+        private const val MANUAL_RELOAD_LIVE_OFFSET_MS = 7_000L
+        private const val AUTO_CATCH_UP_RELOAD_LIVE_OFFSET_MS = 12_000L
+        private const val AUTO_CATCH_UP_RELOAD_COOLDOWN_MS = 60_000L
     }
 }
 
