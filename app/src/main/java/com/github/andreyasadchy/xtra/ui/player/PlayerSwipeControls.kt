@@ -1,13 +1,16 @@
 package com.github.andreyasadchy.xtra.ui.player
 
+import android.content.ContentResolver
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.os.Handler
@@ -109,24 +112,35 @@ private data class SwipeControlsSettings(
     }
 }
 
+internal fun shouldYieldWindowBrightnessOnSystemChange(
+    previousSystemBrightness: Int?,
+    currentSystemBrightness: Int?,
+): Boolean = previousSystemBrightness == null ||
+    currentSystemBrightness == null ||
+    previousSystemBrightness != currentSystemBrightness
+
 /** Owns the temporary player-window brightness override across player view recreation. */
 class PlayerSwipeBrightnessViewModel : ViewModel() {
     private var originalBrightness: Float? = null
     private var activeWindow: Window? = null
     private var currentOverride: Float? = null
+    private var observedResolver: ContentResolver? = null
+    private var systemBrightnessAtOverrideStart: Int? = null
+    private var systemBrightnessObserver: ContentObserver? = null
 
     fun attach(window: Window) {
         activeWindow = window
-        currentOverride?.let { apply(window, it) }
+        currentOverride?.let {
+            apply(window, it)
+            ensureSystemBrightnessObserver(window)
+        }
     }
 
     fun currentBrightness(window: Window): Float {
         currentOverride?.let { return it }
         val windowBrightness = window.attributes.screenBrightness
         if (windowBrightness >= 0f) return windowBrightness.coerceIn(0f, 1f)
-        val systemBrightness = runCatching {
-            Settings.System.getInt(window.context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
-        }.getOrDefault(128)
+        val systemBrightness = readSystemBrightness(window.context.contentResolver) ?: 128
         return (systemBrightness / 255f).coerceIn(0f, 1f)
     }
 
@@ -137,15 +151,72 @@ class PlayerSwipeBrightnessViewModel : ViewModel() {
         activeWindow = window
         currentOverride = value.coerceIn(0f, 1f)
         apply(window, currentOverride!!)
+        ensureSystemBrightnessObserver(window)
     }
 
-    fun restoreBrightness() {
+    fun restoreBrightness(forceSystemDefault: Boolean = false) {
+        unregisterSystemBrightnessObserver()
         val original = originalBrightness ?: return
-        activeWindow?.let { apply(it, original) }
+        val restored = if (forceSystemDefault) {
+            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        } else {
+            original
+        }
+        activeWindow?.let { apply(it, restored) }
         originalBrightness = null
         activeWindow = null
         currentOverride = null
     }
+
+    private fun ensureSystemBrightnessObserver(window: Window) {
+        if (systemBrightnessObserver != null) return
+        val resolver = window.context.applicationContext.contentResolver
+        systemBrightnessAtOverrideStart = readSystemBrightness(resolver)
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                handleSystemBrightnessChange(resolver)
+            }
+
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                handleSystemBrightnessChange(resolver)
+            }
+        }
+        val registered = runCatching {
+            resolver.registerContentObserver(
+                Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS),
+                false,
+                observer,
+            )
+        }.isSuccess
+        if (registered) {
+            observedResolver = resolver
+            systemBrightnessObserver = observer
+        } else {
+            systemBrightnessAtOverrideStart = null
+        }
+    }
+
+    private fun handleSystemBrightnessChange(resolver: ContentResolver) {
+        val currentSystemBrightness = readSystemBrightness(resolver)
+        if (shouldYieldWindowBrightnessOnSystemChange(systemBrightnessAtOverrideStart, currentSystemBrightness)) {
+            restoreBrightness(forceSystemDefault = true)
+        }
+    }
+
+    private fun unregisterSystemBrightnessObserver() {
+        val observer = systemBrightnessObserver ?: return
+        val resolver = observedResolver
+        systemBrightnessObserver = null
+        observedResolver = null
+        systemBrightnessAtOverrideStart = null
+        if (resolver != null) {
+            runCatching { resolver.unregisterContentObserver(observer) }
+        }
+    }
+
+    private fun readSystemBrightness(resolver: ContentResolver): Int? = runCatching {
+        Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS)
+    }.getOrNull()
 
     private fun apply(window: Window, value: Float) {
         window.attributes = window.attributes.apply { screenBrightness = value }
