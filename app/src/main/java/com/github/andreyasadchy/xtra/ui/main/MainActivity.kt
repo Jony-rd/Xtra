@@ -29,6 +29,7 @@ import android.util.Log
 import android.view.Menu
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.KeyEvent
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -893,6 +894,11 @@ class MainActivity : AppCompatActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
         val wasInPictureInPicture = wasInPictureInPictureMode
         wasInPictureInPictureMode = isInPictureInPictureMode
+        if (isInPictureInPictureMode && window.attributes.screenBrightness >= 0f) {
+            window.attributes = window.attributes.apply {
+                screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+        }
         super.onPictureInPictureModeChanged(isInPictureInPictureMode)
         if (wasInPictureInPicture != isInPictureInPictureMode && playerFragment != null) {
             (application as? XtraApp)?.xtraModule?.diagnosticsLogger?.event(

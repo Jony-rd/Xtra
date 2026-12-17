@@ -343,6 +343,9 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     }
 
     override fun onStop() {
+        if (activity?.isChangingConfigurations != true) {
+            swipeGestureController?.endSession(restoreBrightness = true)
+        }
         controlsHandler.removeCallbacks(healthTickerRunnable)
         MultiviewStreamDeckDialog.dismiss()
         (requireContext().applicationContext as XtraApp).xtraModule.streamPreviewCoordinator.apply {
@@ -1806,6 +1809,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     fun prepareForPictureInPicture() {
         if (_binding == null) return
         MultiviewStreamDeckDialog.dismiss()
+        swipeGestureController?.endSession(restoreBrightness = true)
         pipEnteredFromPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
         setControlsOverlayVisible(false)
         slotViews.values.forEach { it.setControlsVisible(false) }
@@ -1820,6 +1824,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         controlsLockCount = 0
         if (isInPictureInPictureMode) {
             MultiviewStreamDeckDialog.dismiss()
+            swipeGestureController?.endSession(restoreBrightness = true)
             viewModel.onStart()
             setControlsOverlayVisible(false)
             slotViews.values.forEach { it.setControlsVisible(false) }
