@@ -2,12 +2,12 @@
 
 ## Commit identity
 
-Commits in this repository must use the maintainer's GitHub identity:
+Commits in this repository must use the fork owner's GitHub identity:
 
-- Name: `thiscallnet`
-- Email: `55761090+thiscallnet@users.noreply.github.com`
+- Name: `Jony-rd`
+- Email: `Jony-rd@users.noreply.github.com`
 
-Do not use `Xtra Contributors`, `xtra@users.noreply.github.com`, or another shared identity for commits.
+Do not use `thiscallnet`, `Xtra Contributors`, `xtra@users.noreply.github.com`, or another identity for commits.
 
 ## Xtra-specific rules
 
