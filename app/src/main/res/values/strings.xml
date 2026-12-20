@@ -5,6 +5,7 @@
     <string name="notification_downloads_channel_id" translatable="false">xtra_downloads_channel</string>
     <string name="notification_live_channel_id" translatable="false">xtra_live_channel</string>
     <string name="notification_vip_live_channel_id" translatable="false">xtra_vip_live_channel</string>
+    <string name="notification_vip_island_channel_id" translatable="false">xtra_vip_island_channel</string>
     <string name="notification_playback_channel_id" translatable="false">xtra_playback_channel</string>
     <string name="notification_prediction_tracking_channel_id" translatable="false">xtra_prediction_tracking</string>
     <string name="notification_prediction_results_channel_id" translatable="false">xtra_prediction_results</string>
@@ -1896,6 +1897,7 @@ Tap to search everywhere</string>
     <string name="live_notifications_battery_optimization_unrestricted">Xtra is already allowed to run without battery optimization. Tap to open the app battery settings.</string>
     <string name="live_notifications_battery_optimization_optimized">Android may pause network access during deep sleep. Tap to ask Android to allow unrestricted battery use for Xtra.</string>
     <string name="notification_vip_live_channel_title">VIP live alerts</string>
+    <string name="notification_vip_island_channel_title">VIP live island</string>
     <string name="vip_live_notification_title">★ VIP · %s is live</string>
     <string name="vip_live_notification_chip">LIVE · %s</string>
     <string name="vip_live_notification_badge">★ VIP LIVE</string>

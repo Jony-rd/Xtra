@@ -1197,6 +1197,12 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             },
             onOpenNormalPlayer = ::openNormalPlayer,
             onUnlockControls = { unlockControls() },
+            onReadBrightness = {
+                activity?.window?.let(swipeBrightnessViewModel::currentBrightness) ?: 0.5f
+            },
+            onSetBrightness = { value ->
+                activity?.window?.let { swipeBrightnessViewModel.setBrightness(it, value) }
+            },
         )
     }
 

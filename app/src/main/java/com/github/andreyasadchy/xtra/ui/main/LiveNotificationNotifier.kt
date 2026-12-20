@@ -151,6 +151,13 @@ class LiveNotificationNotifier(private val context: Context) {
                         vipPalette = hydrated.palette,
                     ),
                 )
+                postVipIslandIfEnabled(
+                    event = sampleEvent,
+                    vipEntry = hydrated.resolvedEntry,
+                    avatar = hydrated.avatar,
+                    palette = hydrated.palette,
+                    onlyAlertOnce = false,
+                )
             }
         }
         return true
@@ -163,7 +170,8 @@ class LiveNotificationNotifier(private val context: Context) {
                 notificationManager.activeNotifications
                     .filter {
                         it.notification.channelId == liveChannelId ||
-                            it.notification.channelId == vipLiveChannelId
+                            it.notification.channelId == vipLiveChannelId ||
+                            it.notification.channelId == vipIslandChannelId
                     }
                     .forEach { notificationManager.cancel(it.tag, it.id) }
             }
@@ -174,6 +182,7 @@ class LiveNotificationNotifier(private val context: Context) {
         val cleanId = channelId?.trim()?.takeIf { it.isNotEmpty() } ?: return
         synchronized(notificationLock) {
             notificationManager.cancel(liveNotificationTag(cleanId), cleanId.hashCode())
+            notificationManager.cancel(vipIslandTag(cleanId), vipIslandNotificationId(cleanId))
         }
     }
 
@@ -238,6 +247,19 @@ class LiveNotificationNotifier(private val context: Context) {
                 }
             }
             notificationManager.createNotificationChannel(channel)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && notificationManager.getNotificationChannel(vipIslandChannelId) == null) {
+            val islandChannel = NotificationChannel(
+                vipIslandChannelId,
+                ContextCompat.getString(context, R.string.notification_vip_island_channel_title),
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            }
+            notificationManager.createNotificationChannel(islandChannel)
         }
     }
 
@@ -323,23 +345,23 @@ class LiveNotificationNotifier(private val context: Context) {
 
                 val lockTop = preferences.getBoolean(C.LIVE_NOTIFICATION_VIP_LOCK_TOP, true)
                 val requestPromoted = preferences.getBoolean(C.LIVE_NOTIFICATION_VIP_PROMOTED, true)
-                val shortChipText = VipNotificationCardRenderer.vipShortCriticalText(
-                    vipEntry?.displayTitle() ?: displayName,
-                )
-                requestPromotedOngoingIfAllowed(
-                    sdkInt = Build.VERSION.SDK_INT,
-                    requested = requestPromoted,
-                    permissionGranted = hasPromotedPermission(),
-                    systemPromotionAllowed = canPostPromotedNotifications(),
-                    shortCriticalText = shortChipText,
-                )
-                val promotedActive = LiveUpdateLogic.promotedOngoingAllowed(
-                    sdkInt = Build.VERSION.SDK_INT,
-                    requested = requestPromoted,
-                    permissionGranted = hasPromotedPermission(),
-                    systemPromotionAllowed = canPostPromotedNotifications(),
-                )
-                if (lockTop || promotedActive) {
+                // Android 16 rejects BigPictureStyle for FLAG_PROMOTED_ONGOING.
+                // Promote only when we have no banner picture; otherwise the companion
+                // VIP Island notification (BigTextStyle + colorful avatar ring) carries
+                // the punch-hole chip while this card keeps the full rich banner artwork.
+                if (effectivePreview == null) {
+                    val shortChipText = VipNotificationCardRenderer.vipShortCriticalText(
+                        vipEntry?.displayTitle() ?: displayName,
+                    )
+                    requestPromotedOngoingIfAllowed(
+                        sdkInt = Build.VERSION.SDK_INT,
+                        requested = requestPromoted,
+                        permissionGranted = hasPromotedPermission(),
+                        systemPromotionAllowed = canPostPromotedNotifications(),
+                        shortCriticalText = shortChipText,
+                    )
+                }
+                if (lockTop || requestPromoted) {
                     setOngoing(true)
                     setAutoCancel(false)
                 } else {
@@ -453,6 +475,13 @@ class LiveNotificationNotifier(private val context: Context) {
                                     vipBannerCardBitmap = hydrated.vipCardBitmap,
                                     vipPalette = hydrated.palette,
                                 ),
+                            )
+                            postVipIslandIfEnabled(
+                                event = event,
+                                vipEntry = hydrated.resolvedEntry,
+                                avatar = hydrated.avatar,
+                                palette = hydrated.palette,
+                                onlyAlertOnce = true,
                             )
                         }
                     }
@@ -575,11 +604,13 @@ class LiveNotificationNotifier(private val context: Context) {
                 channelLogin = channelLogin,
             ),
         )
+        val secondaryColorUrl = bannerUrl?.takeIf { it.isNotBlank() }
+            ?: event.thumbnailURL?.takeIf { it.isNotBlank() }?.let { TwitchApiHelper.getStreamThumbnail(it, 320, 180) }
         val paletteDeferred = async {
             StreamerPaletteCache.loadOrExtract(
                 context = context,
                 avatarUrl = TwitchApiHelper.getProfileImage(avatarUrl),
-                bannerUrl = bannerUrl,
+                bannerUrl = secondaryColorUrl,
                 seedKey = displayName,
             )
         }
@@ -655,17 +686,124 @@ class LiveNotificationNotifier(private val context: Context) {
         }
     }
 
+    private fun postVipIslandIfEnabled(
+        event: NotificationEvent,
+        vipEntry: VipStreamerEntry?,
+        avatar: Bitmap?,
+        palette: StreamerPalette,
+        onlyAlertOnce: Boolean,
+    ) {
+        val preferences = context.prefs()
+        if (!canPostNotifications() || !preferences.getBoolean(C.LIVE_NOTIFICATION_VIP_PROMOTED, true)) return
+        ensureVipNotificationChannel()
+        val displayName = vipEntry?.displayTitle()?.takeIf { it.isNotBlank() } ?: resolveDisplayName(event)
+        val shortChipText = VipNotificationCardRenderer.vipShortCriticalText(displayName)
+        val title = context.getString(R.string.vip_live_notification_title, displayName)
+        val subtitle = listOfNotNull(
+            event.gameName?.takeIf { it.isNotBlank() },
+            event.title?.takeIf { it.isNotBlank() },
+        ).joinToString(context.getString(R.string.notification_detail_separator))
+            .ifBlank { context.getString(R.string.live_notification_live_now) }
+        val colorfulAvatar = LiveIslandHelper.renderColorfulIslandIcon(
+            artwork = avatar,
+            accentPrimary = palette.primary,
+            accentSecondary = palette.secondary,
+            accentHighlight = palette.highlight,
+            fallbackLetter = displayName,
+            progressPercent = null,
+            showLiveDot = true,
+            sizePx = 144,
+        )
+        val extras = Bundle().apply {
+            putString(NOTIFICATION_EVENT_ID_EXTRA, event.eventId)
+        }
+        LiveIslandHelper.applyHyperOsVipIslandExtras(
+            extras = extras,
+            title = title,
+            subtitle = subtitle,
+            chipLabel = displayName.trim().take(12),
+            accentPrimary = palette.primary,
+            accentHighlight = palette.highlight,
+            avatarBitmap = colorfulAvatar,
+        )
+        val openIntent = Intent().apply {
+            setClassName(context, MainActivity::class.java.name)
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP
+            action = liveNotificationContentAction()
+            putExtra(MainActivity.KEY_VIDEO, event.toStream())
+        }
+        val contentPending = PendingIntent.getActivity(
+            context,
+            vipIslandNotificationId(event.channelId),
+            openIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val unpinPending = PendingIntent.getBroadcast(
+            context,
+            vipIslandNotificationId(event.channelId) + 1,
+            Intent(context, LiveUpdateActionReceiver::class.java).apply {
+                action = LiveUpdateActionReceiver.ACTION_UNPIN_VIP_LIVE
+                putExtra(LiveUpdateActionReceiver.EXTRA_CHANNEL_ID, event.channelId)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(context, vipIslandChannelId)
+            .setSmallIcon(R.drawable.ic_vip_star)
+            .setColor(palette.primary)
+            .setColorized(false) // Required for Android 16 promoted ongoing eligibility
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(subtitle))
+            .setLargeIcon(colorfulAvatar)
+            .setWhen(event.startedAt)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(onlyAlertOnce)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setSortKey(VipNotificationCardRenderer.vipSortKey(event.startedAt))
+            .setContentIntent(contentPending)
+            .addAction(
+                NotificationCompat.Action.Builder(
+                    R.drawable.ic_vip_star,
+                    context.getString(R.string.vip_live_notification_unpin),
+                    unpinPending,
+                ).build(),
+            )
+            .addExtras(extras)
+            .requestPromotedOngoingIfAllowed(
+                sdkInt = Build.VERSION.SDK_INT,
+                requested = true,
+                permissionGranted = hasPromotedPermission(),
+                systemPromotionAllowed = canPostPromotedNotifications(),
+                shortCriticalText = shortChipText,
+            )
+            .build()
+        notificationManager.notify(
+            vipIslandTag(event.channelId),
+            vipIslandNotificationId(event.channelId),
+            notification,
+        )
+    }
+
     private fun notificationId(event: NotificationEvent): Int = event.channelId.hashCode()
+
+    private fun vipIslandNotificationId(channelId: String): Int = channelId.hashCode() xor 0x5A5A
 
     private fun liveNotificationTag(channelId: String): String = "xtra_live:$channelId"
 
     private fun liveNotificationTag(event: NotificationEvent): String = liveNotificationTag(event.channelId)
+
+    private fun vipIslandTag(channelId: String): String = "xtra_vip_island:$channelId"
 
     private val liveChannelId: String
         get() = context.getString(R.string.notification_live_channel_id)
 
     private val vipLiveChannelId: String
         get() = context.getString(R.string.notification_vip_live_channel_id)
+
+    private val vipIslandChannelId: String
+        get() = context.getString(R.string.notification_vip_island_channel_id)
 
     companion object {
         private const val SUMMARY_NOTIFICATION_ID = 0

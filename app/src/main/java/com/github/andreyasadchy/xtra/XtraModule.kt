@@ -1215,7 +1215,20 @@ class XtraModule(private val application: Application) {
             application.applicationContext,
             (application as XtraApp).applicationScope,
             json,
-        )
+        ).also { manager ->
+            (application as XtraApp).applicationScope.launch {
+                dropsRepository.inventory.collect { state ->
+                    if (state.authenticated && (state.loaded || state.drops.isNotEmpty())) {
+                        manager.update(
+                            com.github.andreyasadchy.xtra.repository.mergeDropsWithDashboard(
+                                state.drops,
+                                dropsRepository.dashboard.value,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
     }
 
     val chatBubbleManager by lazy {

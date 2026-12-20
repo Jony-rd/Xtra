@@ -93,6 +93,46 @@ object LiveUpdateLogic {
             snapshot.currentMinutes < snapshot.requiredMinutes &&
             (snapshot.expiresAtMs == null || snapshot.expiresAtMs > nowMs)
 
+    /**
+     * Resolves the true Live Update state for a Twitch drop.
+     * Note: Twitch only assigns `dropInstanceId` once a drop reaches 100% earned/claimable,
+     * so a blank `dropInstanceId` on an in-progress drop means actively watching, NOT paused.
+     */
+    fun resolveDropState(
+        isClaimed: Boolean,
+        currentMinutes: Int,
+        requiredMinutes: Int,
+        expiresAtMs: Long?,
+        nowMs: Long,
+        hasPreconditionsMet: Boolean = true,
+        isAccountConnected: Boolean = true,
+    ): String = when {
+        isClaimed -> DROP_COMPLETED
+        expiresAtMs != null && expiresAtMs <= nowMs -> DROP_EXPIRED
+        requiredMinutes > 0 && currentMinutes >= requiredMinutes -> DROP_COMPLETED
+        !hasPreconditionsMet || !isAccountConnected -> DROP_PAUSED
+        else -> DROP_ACTIVE
+    }
+
+    fun dropIsEligibleForAutoTrack(
+        isClaimed: Boolean,
+        sessionOnly: Boolean,
+        currentMinutes: Int,
+        requiredMinutes: Int,
+        expiresAtMs: Long?,
+        nowMs: Long,
+        hasPreconditionsMet: Boolean,
+        isAccountConnected: Boolean,
+    ): Boolean = !isClaimed &&
+        !sessionOnly &&
+        hasPreconditionsMet &&
+        isAccountConnected &&
+        requiredMinutes > 0 &&
+        currentMinutes < requiredMinutes &&
+        (expiresAtMs == null || expiresAtMs > nowMs)
+
+    fun formatAccentHex(colorInt: Int): String = String.format("#%06X", colorInt and 0x00FFFFFF)
+
     fun promotedOngoingAllowed(
         sdkInt: Int,
         requested: Boolean,

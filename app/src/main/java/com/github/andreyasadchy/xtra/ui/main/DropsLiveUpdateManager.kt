@@ -9,9 +9,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -19,8 +21,11 @@ import androidx.core.content.edit
 import coil3.asDrawable
 import coil3.imageLoader
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import com.github.andreyasadchy.xtra.R
 import com.github.andreyasadchy.xtra.model.ui.TwitchDrop
+import com.github.andreyasadchy.xtra.ui.multiview.ui.StreamerPalette
+import com.github.andreyasadchy.xtra.ui.multiview.ui.StreamerPaletteCache
 import com.github.andreyasadchy.xtra.util.C
 import com.github.andreyasadchy.xtra.util.prefs
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +49,8 @@ class DropsLiveUpdateManager(
     private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     private var artworkJob: Job? = null
     private var artworkKey: String? = null
+    private var cachedArtwork: Bitmap? = null
+    private var cachedPalette: StreamerPalette? = null
     private var snapshot: DropsLiveUpdateSnapshot? = loadSnapshot()
     private val _trackedDropId = MutableStateFlow(snapshot?.dropId)
     val trackedDropId = _trackedDropId.asStateFlow()
@@ -51,56 +58,60 @@ class DropsLiveUpdateManager(
 
     init {
         if (snapshot != null && preferences.getBoolean(C.DROPS_TRACKING_ENABLED, true)) {
-            if (LiveUpdateLogic.dropIsActive(snapshot!!)) {
+            val saved = snapshot!!
+            if (LiveUpdateLogic.dropIsActive(saved) || saved.state == LiveUpdateLogic.DROP_PAUSED) {
                 postSnapshot()
-            } else finish()
+            } else {
+                finish()
+            }
         }
     }
 
     fun track(drop: TwitchDrop) {
         if (!preferences.getBoolean(C.DROPS_TRACKING_ENABLED, true)) return
         val id = drop.id.takeIf(String::isNotBlank) ?: return
-        val campaignId = drop.campaignId?.takeIf(String::isNotBlank) ?: return
+        val campaignId = drop.campaignId?.takeIf(String::isNotBlank) ?: id
         if (snapshot?.dropId != id) {
+            artworkJob?.cancel()
+            artworkJob = null
             lastFinishedDropId = null
+            artworkKey = null
+            cachedArtwork = null
+            cachedPalette = null
             preferences.edit { remove(C.DROPS_LIVE_UPDATE_RESULT_ID) }
         }
+        val expiresAtMs = (drop.dropEndTime ?: drop.campaignEndTime)?.let { value ->
+            runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
+        }
+        val now = System.currentTimeMillis()
+        val resolvedState = LiveUpdateLogic.resolveDropState(
+            isClaimed = drop.isClaimed,
+            currentMinutes = drop.displayedCurrentMinutesWatched,
+            requiredMinutes = drop.requiredMinutesWatched,
+            expiresAtMs = expiresAtMs,
+            nowMs = now,
+            hasPreconditionsMet = drop.hasPreconditionsMet,
+            isAccountConnected = drop.isAccountConnected,
+        )
         snapshot = DropsLiveUpdateSnapshot(
             dropId = id,
             campaignId = campaignId,
             campaignName = drop.campaignName.orEmpty(),
             gameName = drop.gameName.orEmpty(),
-            rewardName = drop.displayRewardName.orEmpty(),
+            rewardName = drop.displayRewardName.orEmpty().ifBlank { drop.gameName.orEmpty().ifBlank { "Drop" } },
             currentMinutes = drop.displayedCurrentMinutesWatched,
             requiredMinutes = drop.requiredMinutesWatched,
             claimed = drop.isClaimed,
-            imageUrl = drop.imageUrl,
-            updatedAtMs = System.currentTimeMillis(),
-        )
-        val expiresAtMs = drop.campaignEndTime?.let { value ->
-            runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
-        }
-        val now = System.currentTimeMillis()
-        snapshot = snapshot!!.copy(
-            state = when {
-                drop.isClaimed -> LiveUpdateLogic.DROP_COMPLETED
-                expiresAtMs != null && expiresAtMs <= now -> LiveUpdateLogic.DROP_EXPIRED
-                drop.displayedCurrentMinutesWatched >= drop.requiredMinutesWatched && drop.requiredMinutesWatched > 0 -> LiveUpdateLogic.DROP_COMPLETED
-                drop.dropInstanceId.isNullOrBlank() -> LiveUpdateLogic.DROP_PAUSED
-                else -> LiveUpdateLogic.DROP_ACTIVE
-            },
+            state = resolvedState,
             expiresAtMs = expiresAtMs,
+            imageUrl = drop.imageUrl,
+            updatedAtMs = now,
         )
         _trackedDropId.value = snapshot?.dropId
         saveSnapshot()
-        when {
-            LiveUpdateLogic.dropIsActive(snapshot!!) -> {
-                postSnapshot()
-            }
-            snapshot!!.state == LiveUpdateLogic.DROP_COMPLETED || snapshot!!.state == LiveUpdateLogic.DROP_EXPIRED -> finish()
-            else -> {
-                postSnapshot()
-            }
+        when (resolvedState) {
+            LiveUpdateLogic.DROP_COMPLETED, LiveUpdateLogic.DROP_EXPIRED -> finish()
+            else -> postSnapshot(largeIcon = cachedArtwork, palette = cachedPalette)
         }
     }
 
@@ -111,16 +122,35 @@ class DropsLiveUpdateManager(
     }
 
     fun update(drops: List<TwitchDrop>) {
+        if (!preferences.getBoolean(C.DROPS_TRACKING_ENABLED, true)) return
         val trackedId = snapshot?.dropId
         if (trackedId != null) {
             drops.firstOrNull { it.id == trackedId }?.let(::track)
         } else if (preferences.getBoolean(C.DROPS_AUTO_TRACK_ACTIVE, false)) {
-            drops.firstOrNull {
-                !it.isClaimed &&
-                    !it.dropInstanceId.isNullOrBlank() &&
-                    it.displayedCurrentMinutesWatched < it.requiredMinutesWatched &&
-                    it.requiredMinutesWatched > 0
-            }?.let(::track)
+            val now = System.currentTimeMillis()
+            val candidate = drops
+                .filter { drop ->
+                    val expiresAtMs = (drop.dropEndTime ?: drop.campaignEndTime)?.let { value ->
+                        runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
+                    }
+                    LiveUpdateLogic.dropIsEligibleForAutoTrack(
+                        isClaimed = drop.isClaimed,
+                        sessionOnly = drop.sessionOnly,
+                        currentMinutes = drop.displayedCurrentMinutesWatched,
+                        requiredMinutes = drop.requiredMinutesWatched,
+                        expiresAtMs = expiresAtMs,
+                        nowMs = now,
+                        hasPreconditionsMet = drop.hasPreconditionsMet,
+                        isAccountConnected = drop.isAccountConnected,
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<TwitchDrop> { it.displayedCurrentMinutesWatched > 0 }
+                        .thenByDescending { it.progressPercent }
+                        .thenBy { it.requiredMinutesWatched },
+                )
+                .firstOrNull()
+            candidate?.let(::track)
         }
     }
 
@@ -131,6 +161,8 @@ class DropsLiveUpdateManager(
         artworkJob?.cancel()
         artworkJob = null
         artworkKey = null
+        cachedArtwork = null
+        cachedPalette = null
         preferences.edit {
             remove(C.DROPS_LIVE_UPDATE_SNAPSHOT)
             remove(C.DROPS_LIVE_UPDATE_RESULT_ID)
@@ -142,24 +174,33 @@ class DropsLiveUpdateManager(
         artworkJob?.cancel()
         artworkJob = null
         artworkKey = null
+        cachedArtwork = null
+        cachedPalette = null
         notificationManager.cancel(LiveUpdateLogic.DROPS_TAG, NOTIFICATION_ID)
         val current = snapshot ?: return
-        if (lastFinishedDropId == current.dropId) return
-        lastFinishedDropId = current.dropId
-        preferences.edit { putString(C.DROPS_LIVE_UPDATE_RESULT_ID, current.dropId) }
-        if (preferences.getBoolean(C.DROPS_NOTIFY_COMPLETED, true)) {
-            postResult(current)
+        val alreadyNotified = lastFinishedDropId == current.dropId
+        if (!alreadyNotified) {
+            lastFinishedDropId = current.dropId
+            preferences.edit { putString(C.DROPS_LIVE_UPDATE_RESULT_ID, current.dropId) }
+            if (preferences.getBoolean(C.DROPS_NOTIFY_COMPLETED, true)) {
+                postResult(current)
+            }
         }
         snapshot = null
         _trackedDropId.value = null
         preferences.edit { remove(C.DROPS_LIVE_UPDATE_SNAPSHOT) }
     }
 
-    private fun postSnapshot(current: DropsLiveUpdateSnapshot? = snapshot, largeIcon: Bitmap? = null) {
+    private fun postSnapshot(
+        current: DropsLiveUpdateSnapshot? = snapshot,
+        largeIcon: Bitmap? = cachedArtwork,
+        palette: StreamerPalette? = cachedPalette,
+    ) {
         current ?: return
         if (!canPost() || !preferences.getBoolean(C.DROPS_TRACKING_ENABLED, true)) return
         ensureChannels()
         val percent = LiveUpdateLogic.dropPercent(current.currentMinutes, current.requiredMinutes)
+        val title = context.getString(R.string.drops_live_update_title, current.rewardName)
         val body = when (current.state) {
             LiveUpdateLogic.DROP_PAUSED -> context.getString(
                 R.string.drops_live_update_paused,
@@ -176,57 +217,109 @@ class DropsLiveUpdateManager(
                 current.requiredMinutes,
             )
         }
+        val effectivePalette = palette
+            ?: StreamerPaletteCache.getCached(current.imageUrl)
+            ?: StreamerPalette(
+                primary = Color.parseColor("#FF9147FF"),
+                secondary = Color.parseColor("#FF00E5FF"),
+                highlight = Color.parseColor("#FFC4B5FD"),
+            )
+        val islandBitmap = LiveIslandHelper.renderColorfulIslandIcon(
+            artwork = largeIcon,
+            accentPrimary = effectivePalette.primary,
+            accentSecondary = effectivePalette.secondary,
+            accentHighlight = effectivePalette.highlight,
+            fallbackLetter = current.rewardName.ifBlank { current.gameName },
+            progressPercent = percent,
+            showLiveDot = false,
+            sizePx = 144,
+        )
+        val chip = criticalText(current, percent)
+        val extras = Bundle()
+        LiveIslandHelper.applyHyperOsDropIslandExtras(
+            extras = extras,
+            title = title,
+            subtitle = body,
+            chipText = chip,
+            percent = percent,
+            accentPrimary = effectivePalette.primary,
+            accentHighlight = effectivePalette.highlight,
+            rewardBitmap = islandBitmap,
+        )
         val builder = NotificationCompat.Builder(context, trackingChannelId)
-            .setSmallIcon(R.drawable.notification_icon)
-            .setContentTitle(context.getString(R.string.drops_live_update_title, current.rewardName))
+            .setSmallIcon(R.drawable.ic_drops)
+            .setColor(effectivePalette.primary)
+            .setColorized(false) // Required for Android 16 promoted ongoing eligibility
+            .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setProgress(100, percent, false)
+            .setLargeIcon(islandBitmap)
             .setOngoing(current.state == LiveUpdateLogic.DROP_ACTIVE || current.state == LiveUpdateLogic.DROP_PAUSED)
             .setOnlyAlertOnce(true)
             .setContentIntent(openIntent(current))
+            .addExtras(extras)
             .addAction(untrackAction())
             .requestPromotedOngoingIfAllowed(
                 Build.VERSION.SDK_INT,
                 preferences.getBoolean(C.DROPS_REQUEST_PROMOTED, true),
                 hasPromotedPermission(),
                 canPostPromotedNotifications(),
-                criticalText(current, percent),
+                chip,
             )
             .apply {
                 if (current.gameName.isNotBlank()) addAction(findStreamsAction(current))
-                largeIcon?.let(::setLargeIcon)
             }
-        current.expiresAtMs?.let {
-            builder.setTimeoutAfter((it - System.currentTimeMillis()).coerceAtLeast(0L) + CLEANUP_GRACE_MS)
+        current.expiresAtMs?.let { expiresAt ->
+            val timeoutMs = expiresAt - System.currentTimeMillis() + CLEANUP_GRACE_MS
+            if (timeoutMs > 0L) builder.setTimeoutAfter(timeoutMs)
         }
         notificationManager.notify(LiveUpdateLogic.DROPS_TAG, NOTIFICATION_ID, builder.build())
-        if (largeIcon == null) enqueueArtwork(current)
+        val expectedKey = "${current.dropId}:${current.imageUrl.orEmpty()}"
+        if (largeIcon == null || artworkKey != expectedKey) enqueueArtwork(current)
     }
 
     private fun enqueueArtwork(current: DropsLiveUpdateSnapshot) {
         val url = current.imageUrl?.takeIf(String::isNotBlank) ?: return
         val key = "${current.dropId}:$url"
         if (artworkKey == key || artworkJob?.isActive == true) return
-        artworkKey = key
         artworkJob = scope.launch(Dispatchers.IO) {
             val bitmap = loadArtwork(url) ?: return@launch
+            val palette = runCatching {
+                StreamerPaletteCache.loadOrExtract(
+                    context = context,
+                    url = url,
+                    seedKey = current.rewardName.ifBlank { current.dropId },
+                )
+            }.getOrNull()
             withContext(Dispatchers.Main.immediate) {
                 val latest = snapshot?.takeIf { it.dropId == current.dropId && it.imageUrl == current.imageUrl } ?: return@withContext
-                postSnapshot(latest, bitmap)
+                artworkKey = key
+                cachedArtwork = bitmap
+                cachedPalette = palette
+                postSnapshot(latest, bitmap, palette)
             }
         }
     }
 
     private suspend fun loadArtwork(url: String): Bitmap? = runCatching {
         val result = context.imageLoader.execute(
-            ImageRequest.Builder(context).data(url).size(192, 192).build(),
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(192, 192)
+                .allowHardware(false)
+                .build(),
         )
         (result as? coil3.request.SuccessResult)?.image?.asDrawable(context.resources)?.let(::drawableToBitmap)
     }.getOrNull()
 
     private fun drawableToBitmap(drawable: Drawable): Bitmap {
-        if (drawable is BitmapDrawable) return drawable.bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        if (drawable is BitmapDrawable) {
+            val bmp = drawable.bitmap
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || bmp.config != Bitmap.Config.HARDWARE) {
+                return bmp.copy(Bitmap.Config.ARGB_8888, false)
+            }
+        }
         val width = drawable.intrinsicWidth.coerceAtLeast(1)
         val height = drawable.intrinsicHeight.coerceAtLeast(1)
         return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bitmap ->
@@ -249,7 +342,8 @@ class DropsLiveUpdateManager(
             LiveUpdateLogic.DROPS_RESULT_TAG,
             RESULT_NOTIFICATION_ID,
             NotificationCompat.Builder(context, resultChannelId)
-                .setSmallIcon(R.drawable.notification_icon)
+                .setSmallIcon(R.drawable.ic_drops)
+                .setColor(Color.parseColor("#FF9147FF"))
                 .setContentTitle(
                     context.getString(
                         if (current.state == LiveUpdateLogic.DROP_EXPIRED) R.string.drops_live_update_expired_title
@@ -264,13 +358,13 @@ class DropsLiveUpdateManager(
     }
 
     private fun findStreamsAction(current: DropsLiveUpdateSnapshot): NotificationCompat.Action = NotificationCompat.Action.Builder(
-        R.drawable.notification_icon,
+        R.drawable.ic_drops,
         context.getString(R.string.drops_find_streams),
         openIntent(current, findStreams = true),
     ).build()
 
     private fun untrackAction(): NotificationCompat.Action = NotificationCompat.Action.Builder(
-        R.drawable.notification_icon,
+        R.drawable.ic_drops,
         context.getString(R.string.live_update_unpin),
         PendingIntent.getBroadcast(
             context,

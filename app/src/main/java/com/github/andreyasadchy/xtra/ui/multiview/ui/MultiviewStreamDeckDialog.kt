@@ -277,6 +277,8 @@ object MultiviewStreamDeckDialog {
         onOpenSleepTimer: () -> Unit,
         onOpenNormalPlayer: (String) -> Unit,
         onUnlockControls: () -> Unit,
+        onReadBrightness: (() -> Float)? = null,
+        onSetBrightness: ((Float) -> Unit)? = null,
     ) {
         if (dismiss()) {
             onUnlockControls()
@@ -428,13 +430,17 @@ object MultiviewStreamDeckDialog {
             var bottomMacrosRef: LinearLayout? = null
             var streamScrollMaxCapPx = (maxDialogHeight * 0.56f).roundToInt()
 
+            val hasBrightnessRail = onReadBrightness != null && onSetBrightness != null && isLandscape
+            val brightnessRailReservePx = if (hasBrightnessRail) ui.dp(40) else 0
+
             val chassis = buildChassis(ui, { maxDialogHeight }) { innerWidth ->
+                val contentColumnWidth = (innerWidth - brightnessRailReservePx).coerceAtLeast(1)
                 val fixedViews = if (topRowRef != null) {
                     listOfNotNull(topRowRef, bottomMacrosRef)
                 } else {
                     listOfNotNull(headerRef, systemCardRef, masterCardRef, bottomMacrosRef)
                 }
-                val innerWSpec = View.MeasureSpec.makeMeasureSpec(innerWidth, View.MeasureSpec.EXACTLY)
+                val innerWSpec = View.MeasureSpec.makeMeasureSpec(contentColumnWidth, View.MeasureSpec.EXACTLY)
                 val looseHSpec = View.MeasureSpec.makeMeasureSpec(maxDialogHeight, View.MeasureSpec.AT_MOST)
                 var fixedH = paddingTop + paddingBottom
                 fixedViews.forEach { child ->
@@ -475,42 +481,73 @@ object MultiviewStreamDeckDialog {
                 cardPillUpdaters = cardPillUpdaters,
             )
 
-            if (effectiveKnobSide != StreamDeckKnobSide.NONE) {
-                val topDeckRow = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.TOP
+            val brightnessRail = if (hasBrightnessRail) {
+                VerticalBrightnessSliderView(
+                    context = context,
+                    initialBrightness = onReadBrightness?.invoke() ?: 0.5f,
+                    onHoldStateChanged = ::setInteractionHold,
+                    onBrightnessChanged = { value -> onSetBrightness?.invoke(value) },
+                ).apply {
                     layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ui.dp(34),
                         ViewGroup.LayoutParams.WRAP_CONTENT,
-                    )
+                    ).apply {
+                        if (effectiveKnobSide == StreamDeckKnobSide.LEFT) {
+                            marginEnd = ui.dp(6)
+                        } else {
+                            marginStart = ui.dp(6)
+                        }
+                    }
                 }
-                val knobReserve = View(context).apply {
-                    layoutParams = LinearLayout.LayoutParams(ui.dp(94), ui.dp(1))
-                }
-                val squeezedColumn = LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                }
-                squeezedColumn.addView(header.card)
-                squeezedColumn.addView(systemVolumeSetup.card)
-                squeezedColumn.addView(masterBus.card)
-                if (effectiveKnobSide == StreamDeckKnobSide.LEFT) {
-                    topDeckRow.addView(knobReserve)
-                    topDeckRow.addView(squeezedColumn)
-                } else {
-                    topDeckRow.addView(squeezedColumn)
-                    topDeckRow.addView(knobReserve)
-                }
-                topRowRef = topDeckRow
-                chassis.addView(topDeckRow)
             } else {
-                headerRef = header.card
-                systemCardRef = systemVolumeSetup.card
-                masterCardRef = masterBus.card
-                chassis.addView(header.card)
-                chassis.addView(systemVolumeSetup.card)
-                chassis.addView(masterBus.card)
+                null
             }
+
+            val mainColumn = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f,
+                )
+            }
+            headerRef = header.card
+            systemCardRef = systemVolumeSetup.card
+            masterCardRef = masterBus.card
+            mainColumn.addView(header.card)
+            mainColumn.addView(systemVolumeSetup.card)
+            mainColumn.addView(masterBus.card)
+
+            val deckContentRow = object : LinearLayout(context) {
+                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                    super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+                    val rail = brightnessRail ?: return
+                    val colH = mainColumn.measuredHeight
+                    if (colH > 0 && rail.measuredHeight != colH) {
+                        val railW = if (rail.measuredWidth > 0) rail.measuredWidth else ui.dp(34)
+                        val railWSpec = MeasureSpec.makeMeasureSpec(railW, MeasureSpec.EXACTLY)
+                        val railHSpec = MeasureSpec.makeMeasureSpec(colH, MeasureSpec.EXACTLY)
+                        rail.measure(railWSpec, railHSpec)
+                        setMeasuredDimension(measuredWidth, colH + paddingTop + paddingBottom)
+                    }
+                }
+            }.apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.TOP
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+            }
+            if (brightnessRail != null && effectiveKnobSide == StreamDeckKnobSide.LEFT) {
+                deckContentRow.addView(brightnessRail)
+                deckContentRow.addView(mainColumn)
+            } else {
+                deckContentRow.addView(mainColumn)
+                if (brightnessRail != null) deckContentRow.addView(brightnessRail)
+            }
+            topRowRef = null
+            chassis.addView(deckContentRow)
 
             // 4. Stream mixer channel strips
             val streamScroll = object : ScrollView(context) {
@@ -584,17 +621,7 @@ object MultiviewStreamDeckDialog {
             )
             bottomMacrosRef = bottomMacros.card
 
-            val knobView = if (effectiveKnobSide != StreamDeckKnobSide.NONE) {
-                RotaryKnobView(context, onHoldStateChanged = ::setInteractionHold).also { kv ->
-                    knobController = StreamDeckKnobController(
-                        context = context,
-                        knobView = kv,
-                        streamScroll = streamScroll,
-                    )
-                }
-            } else {
-                null
-            }
+            val knobView: RotaryKnobView? = null
 
             syncKnobTargets = { preferredFocusId ->
                 val controller = knobController
@@ -831,11 +858,22 @@ object MultiviewStreamDeckDialog {
             }
 
             populateCards(null)
-            chassis.addView(streamScroll)
-            chassis.addView(bottomMacros.card)
+            mainColumn.addView(streamScroll)
+            mainColumn.addView(bottomMacros.card)
 
-            // 6. Measure, position, and attach inside hostContainer
-            val cardWidth = (hostWidth * if (isLandscape) 0.70f else 0.94f).roundToInt()
+            // 6. Measure, position (10% side gap in landscape), and attach inside hostContainer
+            val sideGapRatio = 0.10f
+            val computeLandscapeWidth: (Int) -> Int = { availableW ->
+                val gapPx = (availableW * sideGapRatio).roundToInt()
+                val desired = (availableW * 0.48f).roundToInt().coerceIn(ui.dp(340), ui.dp(450))
+                desired.coerceAtMost((availableW - gapPx - ui.dp(12)).coerceAtLeast(ui.dp(260)))
+            }
+            val cardWidth = if (isLandscape) {
+                computeLandscapeWidth(hostWidth)
+            } else {
+                (hostWidth * 0.94f).roundToInt()
+            }
+            val sideGapPx = if (isLandscape) (hostWidth * sideGapRatio).roundToInt() else 0
             chassis.measure(
                 View.MeasureSpec.makeMeasureSpec(cardWidth, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(maxDialogHeight, View.MeasureSpec.AT_MOST),
@@ -847,7 +885,16 @@ object MultiviewStreamDeckDialog {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
             when {
-                isLandscape || isFloatingWindow -> chassisLp.gravity = Gravity.CENTER
+                isLandscape -> {
+                    if (effectiveKnobSide == StreamDeckKnobSide.LEFT) {
+                        chassisLp.gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
+                        chassisLp.leftMargin = sideGapPx
+                    } else {
+                        chassisLp.gravity = Gravity.RIGHT or Gravity.CENTER_VERTICAL
+                        chassisLp.rightMargin = sideGapPx
+                    }
+                }
+                isFloatingWindow -> chassisLp.gravity = Gravity.CENTER
                 initialState.layoutMode == MultiviewLayoutMode.FOCUS || initialState.streams.size <= 1 -> {
                     chassisLp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                     val targetY = localAnchorBottom ?: ui.dp(48)
@@ -937,19 +984,25 @@ object MultiviewStreamDeckDialog {
                 val lp = rootHostView.layoutParams as FrameLayout.LayoutParams
                 var lpChanged = false
                 if (hostContainer.width > 0 && hostContainer.height > 0) {
-                    val actualWidth = (hostContainer.width * if (isLandscape) 0.70f else 0.94f).roundToInt()
+                    val actualWidth = if (isLandscape) {
+                        computeLandscapeWidth(hostContainer.width)
+                    } else {
+                        (hostContainer.width * 0.94f).roundToInt()
+                    }
                     val targetHostWidth = actualWidth + knobOverhangX * 2
                     if (actualWidth > 0 && lp.width != targetHostWidth) {
                         lp.width = targetHostWidth
-                        if (knobView != null) {
-                            (chassis.layoutParams as? FrameLayout.LayoutParams)?.let { cLp ->
-                                if (cLp.width != actualWidth) {
-                                    cLp.width = actualWidth
-                                    chassis.layoutParams = cLp
-                                }
-                            }
-                        }
                         lpChanged = true
+                    }
+                    if (isLandscape) {
+                        val actualGap = (hostContainer.width * sideGapRatio).roundToInt()
+                        if (effectiveKnobSide == StreamDeckKnobSide.LEFT && lp.leftMargin != actualGap) {
+                            lp.leftMargin = actualGap
+                            lpChanged = true
+                        } else if (effectiveKnobSide != StreamDeckKnobSide.LEFT && lp.rightMargin != actualGap) {
+                            lp.rightMargin = actualGap
+                            lpChanged = true
+                        }
                     }
                     val actualBaseMaxH = (hostContainer.height * (if (isLandscape) 0.92f else 0.84f)).roundToInt()
                     val actualAvailBelow = if (shouldAnchorUnderHeader && localAnchorBottom != null) {
@@ -1004,31 +1057,45 @@ object MultiviewStreamDeckDialog {
         maxDialogHeightProvider: () -> Int,
         onPreMeasureFixed: LinearLayout.(Int) -> Unit,
     ): LinearLayout {
-        val chassisRadius = ui.dp(14).toFloat()
-        val glassFill = GradientDrawable(
+        val chassisRadius = ui.dp(15).toFloat()
+        val outerHalo = GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
             intArrayOf(
-                Color.parseColor("#4706060D"),
-                Color.parseColor("#59040409"),
-                Color.parseColor("#4D0A0614"),
+                Color.parseColor("#8000E5FF"),
+                Color.parseColor("#7A9D4EDD"),
+                Color.parseColor("#807C3AED"),
             ),
         ).apply {
             cornerRadius = chassisRadius
-            setStroke(ui.dp(1.25f).coerceAtLeast(1), Color.parseColor("#B39D4EDD"))
+            setStroke(ui.dp(1.8f).coerceAtLeast(2), Color.parseColor("#D900E5FF"))
+        }
+        val glassFill = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(
+                Color.parseColor("#DE060812"),
+                Color.parseColor("#E604050D"),
+                Color.parseColor("#E20C071B"),
+            ),
+        ).apply {
+            cornerRadius = chassisRadius - ui.dp(1.5f)
+            setStroke(ui.dp(1.3f).coerceAtLeast(1), Color.parseColor("#CCB45CFF"))
         }
         val glassBevelHighlight = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(
-                Color.parseColor("#24C084FC"),
-                Color.parseColor("#06FFFFFF"),
+                Color.parseColor("#2E67E8F9"),
+                Color.parseColor("#14A855F7"),
                 Color.TRANSPARENT,
             ),
         ).apply {
-            cornerRadius = chassisRadius
-            setStroke(ui.dp(1), Color.parseColor("#445B21B6"))
+            cornerRadius = chassisRadius - ui.dp(2f)
+            setStroke(ui.dp(0.8f).coerceAtLeast(1), Color.parseColor("#5522D3EE"))
         }
-        val chassisLayer = LayerDrawable(arrayOf(glassFill, glassBevelHighlight)).apply {
-            setLayerInset(1, ui.dp(1), ui.dp(1), ui.dp(1), ui.dp(1))
+        val chassisLayer = LayerDrawable(arrayOf(outerHalo, glassFill, glassBevelHighlight)).apply {
+            val inset1 = ui.dp(1.5f).coerceAtLeast(1)
+            val inset2 = ui.dp(2.5f).coerceAtLeast(2)
+            setLayerInset(1, inset1, inset1, inset1, inset1)
+            setLayerInset(2, inset2, inset2, inset2, inset2)
         }
 
         return object : LinearLayout(ui.context) {
@@ -1203,84 +1270,32 @@ object MultiviewStreamDeckDialog {
 
         val systemCard = LinearLayout(ui.context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(5))
+            setPadding(ui.dp(7), ui.dp(5), ui.dp(7), ui.dp(5))
             background = sysCardBg
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                bottomMargin = ui.dp(5)
+                bottomMargin = ui.dp(4.5f)
             }
         }
-
-        val sysHeaderRow = LinearLayout(ui.context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                bottomMargin = ui.dp(3)
-            }
-        }
-
-        val sysTitlePill = LinearLayout(ui.context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#6605212B"))
-                cornerRadius = ui.dp(5).toFloat()
-                setStroke(ui.dp(1), Color.parseColor("#AA00E5FF"))
-            }
-            setPadding(ui.dp(6), ui.dp(2), ui.dp(7), ui.dp(2))
-        }
-        sysTitlePill.addView(TextView(ui.context).apply {
-            text = "◈"
-            textSize = 9.5f
-            setTextColor(Color.parseColor(COLOR_CYAN))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { marginEnd = ui.dp(4) }
-        })
-        sysTitlePill.addView(TextView(ui.context).apply {
-            text = "SYSTEM OUT"
-            textSize = 9.8f
-            typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.08f
-            setTextColor(Color.WHITE)
-            setShadowLayer(4f, 0f, 1f, Color.BLACK)
-        })
-        sysHeaderRow.addView(sysTitlePill)
-
-        sysHeaderRow.addView(TextView(ui.context).apply {
-            text = if (isSysFixed) "FIXED" else "DEVICE"
-            textSize = 8f
-            typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.06f
-            setTextColor(Color.parseColor("#67E8F9"))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = ui.dp(6) }
-        })
-        sysHeaderRow.addView(View(ui.context).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-        })
 
         val sysPercentView = TextView(ui.context).apply {
-            textSize = 10.5f
+            textSize = 10f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
+            maxLines = 1
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#66031820"))
                 cornerRadius = ui.dp(5).toFloat()
                 setStroke(ui.dp(1), Color.parseColor("#AA00E5FF"))
             }
-            setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
+            setPadding(ui.dp(5), ui.dp(2), ui.dp(5), ui.dp(2))
+            layoutParams = LinearLayout.LayoutParams(ui.dp(42), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = ui.dp(4)
+                marginEnd = ui.dp(5)
+            }
         }
-        sysHeaderRow.addView(sysPercentView)
-        systemCard.addView(sysHeaderRow)
 
         val sysFaderRow = LinearLayout(ui.context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1292,13 +1307,13 @@ object MultiviewStreamDeckDialog {
         }
 
         val sysMuteBtn = ImageButton(ui.context).apply {
-            layoutParams = LinearLayout.LayoutParams(ui.dp(30), ui.dp(28)).apply {
-                marginEnd = ui.dp(6)
+            layoutParams = LinearLayout.LayoutParams(ui.dp(32), ui.dp(34)).apply {
+                marginEnd = ui.dp(5)
             }
             background = ui.deckRipple(
-                ui.make3DKeycap(COLOR_CYAN_GLASS_TOP, COLOR_CYAN_GLASS_BOTTOM, COLOR_CYAN_SHADOW, COLOR_CYAN_STROKE, 5.5f, 2.5f),
+                ui.make3DKeycap(COLOR_CYAN_GLASS_TOP, COLOR_CYAN_GLASS_BOTTOM, COLOR_CYAN_SHADOW, COLOR_CYAN_STROKE, 6f, 2.5f),
             )
-            setPadding(ui.dp(5), ui.dp(4), ui.dp(5), ui.dp(6.5f))
+            setPadding(ui.dp(5), ui.dp(5), ui.dp(5), ui.dp(7))
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = "System media volume mute"
             isEnabled = !isSysFixed
@@ -1433,6 +1448,39 @@ object MultiviewStreamDeckDialog {
             }
         }
 
+        val sysStepW = ui.dp(42)
+        val sysStepH = ui.dp(35)
+        fun makeSysStepBtn(symbol: String, desc: String): TextView = TextView(ui.context).apply {
+            text = symbol
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#CCFBF1"))
+            background = ui.deckRipple(
+                ui.make3DKeycap(COLOR_CYAN_GLASS_TOP, COLOR_CYAN_GLASS_BOTTOM, COLOR_CYAN_SHADOW, COLOR_CYAN_STROKE, 6f, 2.5f),
+            )
+            ui.centerKeycapText(this, depthDp = 2.5f, sidePadDp = 0f)
+            contentDescription = desc
+            isEnabled = !isSysFixed
+            alpha = if (isSysFixed) 0.45f else 1f
+        }
+        val sysMinusBtn = makeSysStepBtn("−", "Decrease system volume").apply {
+            layoutParams = LinearLayout.LayoutParams(sysStepW, sysStepH).apply { marginEnd = ui.dp(4) }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                stepSysByTicks(-1)
+            }
+        }
+        val sysPlusBtn = makeSysStepBtn("+", "Increase system volume").apply {
+            layoutParams = LinearLayout.LayoutParams(sysStepW, sysStepH)
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                stepSysByTicks(1)
+            }
+        }
+        sysFaderRow.addView(sysPercentView)
+        sysFaderRow.addView(sysMinusBtn)
+        sysFaderRow.addView(sysPlusBtn)
+
         systemCard.addView(sysFaderRow)
         return SystemVolumeModule(
             card = systemCard,
@@ -1469,17 +1517,17 @@ object MultiviewStreamDeckDialog {
     ): MasterBusModule {
         val masterCard = LinearLayout(ui.context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(5))
+            setPadding(ui.dp(7), ui.dp(5), ui.dp(7), ui.dp(5))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(
-                    Color.parseColor("#3A172304"),
-                    Color.parseColor("#4A080D02"),
-                    Color.parseColor("#3D121B04"),
+                    Color.parseColor("#47172304"),
+                    Color.parseColor("#54080D02"),
+                    Color.parseColor("#4A121B04"),
                 ),
             ).apply {
-                cornerRadius = ui.dp(9).toFloat()
-                setStroke(ui.dp(1.25f).coerceAtLeast(1), Color.parseColor("#B8C2FF00"))
+                cornerRadius = ui.dp(10).toFloat()
+                setStroke(ui.dp(1.3f).coerceAtLeast(1), Color.parseColor("#D9C2FF00"))
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1489,62 +1537,23 @@ object MultiviewStreamDeckDialog {
             }
         }
 
-        val masterHeader = LinearLayout(ui.context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                bottomMargin = ui.dp(3)
-            }
-        }
-
-        val masterBadge = LinearLayout(ui.context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val masterPercentView = TextView(ui.context).apply {
+            textSize = 9.8f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            maxLines = 1
+            setTextColor(Color.parseColor(COLOR_VOLT))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#59182604"))
+                setColor(Color.parseColor("#660B1005"))
                 cornerRadius = ui.dp(5).toFloat()
                 setStroke(ui.dp(1), Color.parseColor("#AAC2FF00"))
             }
-            setPadding(ui.dp(6), ui.dp(2), ui.dp(7), ui.dp(2))
-        }
-        masterBadge.addView(TextView(ui.context).apply {
-            text = "◆"
-            textSize = 9.5f
-            setTextColor(Color.parseColor(COLOR_VOLT))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { marginEnd = ui.dp(4) }
-        })
-        masterBadge.addView(TextView(ui.context).apply {
-            text = "MASTER · ALL STREAMS"
-            textSize = 9.5f
-            typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.05f
-            setTextColor(Color.WHITE)
-            setShadowLayer(4f, 0f, 1f, Color.BLACK)
-        })
-        masterHeader.addView(masterBadge)
-        masterHeader.addView(View(ui.context).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-        })
-
-        val masterPercentView = TextView(ui.context).apply {
-            textSize = if (ui.isLandscape) 10.5f else 10f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor(COLOR_VOLT))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#4D0B1005"))
-                cornerRadius = ui.dp(5).toFloat()
-                setStroke(ui.dp(1), Color.parseColor("#88C2FF00"))
+            setPadding(ui.dp(4), ui.dp(2), ui.dp(4), ui.dp(2))
+            layoutParams = LinearLayout.LayoutParams(ui.dp(38), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = ui.dp(4)
+                marginEnd = ui.dp(4)
             }
-            setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
         }
-        masterHeader.addView(masterPercentView)
-        masterCard.addView(masterHeader)
 
         val masterQualities = listOf(ui.autoLabel) + STANDARD_QUALITIES
         val masterQualityRow = LinearLayout(ui.context).apply {
@@ -1553,7 +1562,7 @@ object MultiviewStreamDeckDialog {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                bottomMargin = ui.dp(4)
+                topMargin = ui.dp(4)
             }
         }
         val masterPillViews = mutableListOf<TextView>()
@@ -1588,7 +1597,7 @@ object MultiviewStreamDeckDialog {
                         shadowColorHex = COLOR_VOLT_SHADOW,
                         strokeColorHex = COLOR_VOLT_STROKE,
                         cornerRadiusDp = 5.5f,
-                        shadowDepthDp = 2.8f,
+                        shadowDepthDp = 2.6f,
                     )
                 } else {
                     ui.make3DKeycap(
@@ -1597,12 +1606,12 @@ object MultiviewStreamDeckDialog {
                         shadowColorHex = "#99030501",
                         strokeColorHex = "#A6A3E635",
                         cornerRadiusDp = 5.5f,
-                        shadowDepthDp = 2.8f,
+                        shadowDepthDp = 2.6f,
                     )
                 }
                 pill.background = ui.deckRipple(bg)
                 pill.setTextColor(Color.parseColor(if (isSelected) "#F4FF99" else COLOR_UNSEL_TEXT))
-                ui.centerKeycapText(pill, depthDp = 2.8f, sidePadDp = 1f)
+                ui.centerKeycapText(pill, depthDp = 2.6f, sidePadDp = 1f)
             }
         }
 
@@ -1615,16 +1624,16 @@ object MultiviewStreamDeckDialog {
                 TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
                     this,
                     7,
-                    if (ui.isLandscape) 11 else 10,
+                    if (ui.isLandscape) 10 else 10,
                     1,
                     TypedValue.COMPLEX_UNIT_SP,
                 )
                 layoutParams = LinearLayout.LayoutParams(
                     0,
-                    ui.dp(if (ui.isLandscape) 24 else 26),
+                    ui.dp(if (ui.isLandscape) 22 else 25),
                     1f,
                 ).apply {
-                    if (qIdx < masterQualities.lastIndex) marginEnd = ui.dp(3.5f)
+                    if (qIdx < masterQualities.lastIndex) marginEnd = ui.dp(3f)
                 }
                 setOnClickListener {
                     selectedMasterQuality = qual
@@ -1647,7 +1656,6 @@ object MultiviewStreamDeckDialog {
             masterQualityRow.addView(pill)
         }
         refreshMasterPills(recomputeSelection = false)
-        masterCard.addView(masterQualityRow)
 
         val masterFaderRow = LinearLayout(ui.context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1658,12 +1666,12 @@ object MultiviewStreamDeckDialog {
             )
         }
         val masterMuteBtn = ImageButton(ui.context).apply {
-            val btnSize = ui.dp(27)
+            val btnSize = ui.dp(28)
             layoutParams = LinearLayout.LayoutParams(btnSize, btnSize).apply {
-                marginEnd = ui.dp(6)
+                marginEnd = ui.dp(5)
             }
             background = ui.deckRipple(
-                ui.make3DKeycap(COLOR_VOLT_GLASS_TOP, COLOR_VOLT_GLASS_BOTTOM, COLOR_VOLT_SHADOW, "#99C2FF00", 5.5f, 2.5f),
+                ui.make3DKeycap(COLOR_VOLT_GLASS_TOP, COLOR_VOLT_GLASS_BOTTOM, COLOR_VOLT_SHADOW, "#B8C2FF00", 5.5f, 2.5f),
             )
             setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(6))
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -1720,7 +1728,52 @@ object MultiviewStreamDeckDialog {
                 cardVolumeUpdaters[id]?.invoke(target)
             }
         }
+        val stepAllMasterBy: (Int) -> Unit = { deltaPct ->
+            val curPct = (masterVol * 100f).roundToInt().coerceIn(0, 100)
+            val nextPct = (curPct + deltaPct).coerceIn(0, 100)
+            if (nextPct != curPct) {
+                val target = nextPct / 100f
+                updateMasterAudioUi(target, updateFader = true)
+                ui.stateProvider().streams.forEach { stream ->
+                    val id = MultiviewSessionReducer.stableIdentity(stream) ?: return@forEach
+                    ui.viewModel.setAudioVolume(id, target)
+                    cardVolumeUpdaters[id]?.invoke(target)
+                }
+            }
+        }
+        val mStepW = ui.dp(34)
+        val mStepH = ui.dp(28)
+        fun makeMasterStepBtn(symbol: String, desc: String): TextView = TextView(ui.context).apply {
+            text = symbol
+            textSize = 15.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#F4FF99"))
+            background = ui.deckRipple(
+                ui.make3DKeycap(COLOR_VOLT_GLASS_TOP, COLOR_VOLT_GLASS_BOTTOM, COLOR_VOLT_SHADOW, COLOR_VOLT_STROKE, 5.5f, 2f),
+            )
+            ui.centerKeycapText(this, depthDp = 2f, sidePadDp = 0f)
+            contentDescription = desc
+        }
+        val masterMinusBtn = makeMasterStepBtn("−", "Decrease all streams volume").apply {
+            layoutParams = LinearLayout.LayoutParams(mStepW, mStepH).apply { marginEnd = ui.dp(3.5f) }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                stepAllMasterBy(-5)
+            }
+        }
+        val masterPlusBtn = makeMasterStepBtn("+", "Increase all streams volume").apply {
+            layoutParams = LinearLayout.LayoutParams(mStepW, mStepH)
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                stepAllMasterBy(5)
+            }
+        }
+        masterFaderRow.addView(masterPercentView)
+        masterFaderRow.addView(masterMinusBtn)
+        masterFaderRow.addView(masterPlusBtn)
+
         masterCard.addView(masterFaderRow)
+        masterCard.addView(masterQualityRow)
 
         return MasterBusModule(
             card = masterCard,
@@ -1806,7 +1859,8 @@ object MultiviewStreamDeckDialog {
         healthUpdaters.clear()
 
         val streams = ui.stateProvider().streams.toList()
-        val useTwoColumns = ui.isLandscape && streams.size > 1
+        // Always stack stream cards in one tight vertical column (squeezed single-column deck).
+        val useTwoColumns = false
         val cardSlots = mutableListOf<StreamCardSlot>()
         if (useTwoColumns) {
             val rows = streams.chunked(2)
@@ -2979,13 +3033,13 @@ object MultiviewStreamDeckDialog {
         onDismiss: () -> Unit,
     ): MacroDeckModule {
         val bottomMacros = LinearLayout(ui.context).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(ui.dp(4.5f), ui.dp(4.5f), ui.dp(4.5f), ui.dp(4.5f))
+            setPadding(ui.dp(4f), ui.dp(4f), ui.dp(4f), ui.dp(4f))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#330B0B16"))
-                cornerRadius = ui.dp(9).toFloat()
-                setStroke(ui.dp(1), Color.parseColor("#666D28D9"))
+                setColor(Color.parseColor("#4D090A14"))
+                cornerRadius = ui.dp(10).toFloat()
+                setStroke(ui.dp(1.1f).coerceAtLeast(1), Color.parseColor("#886D28D9"))
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -3015,11 +3069,11 @@ object MultiviewStreamDeckDialog {
                 TypedValue.COMPLEX_UNIT_SP,
             )
             setTextColor(Color.parseColor(textHex))
-            background = ui.deckRipple(ui.make3DKeycap(topHex, bottomHex, shadowHex, strokeHex, 6f, 3f))
-            ui.centerKeycapText(this, depthDp = 3f, sidePadDp = 3f)
+            background = ui.deckRipple(ui.make3DKeycap(topHex, bottomHex, shadowHex, strokeHex, 6.5f, 3f))
+            ui.centerKeycapText(this, depthDp = 3f, sidePadDp = 4f)
             layoutParams = LinearLayout.LayoutParams(
                 0,
-                ui.dp(if (ui.isLandscape) 31 else 32),
+                ui.dp(if (ui.isLandscape) 29 else 32),
                 1f,
             ).apply {
                 marginStart = ui.dp(2.5f)
@@ -3068,10 +3122,31 @@ object MultiviewStreamDeckDialog {
             }
             onDismiss()
         }
-        bottomMacros.addView(muteAllBtn)
-        bottomMacros.addView(equalizeBtn)
-        bottomMacros.addView(soloActiveBtn)
-        bottomMacros.addView(removeAllBtn)
+
+        val rowTop = LinearLayout(ui.context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = ui.dp(3.5f)
+            }
+        }
+        val rowBottom = LinearLayout(ui.context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        rowTop.addView(muteAllBtn)
+        rowTop.addView(equalizeBtn)
+        rowBottom.addView(soloActiveBtn)
+        rowBottom.addView(removeAllBtn)
+        bottomMacros.addView(rowTop)
+        bottomMacros.addView(rowBottom)
         return MacroDeckModule(bottomMacros, muteAllBtn, equalizeBtn, soloActiveBtn, removeAllBtn)
     }
 

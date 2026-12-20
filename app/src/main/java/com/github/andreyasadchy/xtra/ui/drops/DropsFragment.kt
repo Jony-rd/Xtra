@@ -287,7 +287,11 @@ class DropsFragment : Fragment(), Scrollable {
                 }
                 launch {
                     viewModel.uiState.collect { state ->
-                        dropsLiveUpdateManager.update(state.inventory.drops)
+                        if (state.inventory.drops.isNotEmpty() || state.inventory.loaded) {
+                            dropsLiveUpdateManager.update(
+                                mergeDropsWithDashboard(state.inventory.drops, state.campaigns),
+                            )
+                        }
                     }
                 }
                 launch {

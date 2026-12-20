@@ -61,6 +61,84 @@ class LiveUpdateLogicTest {
     }
 
     @Test
+    fun inProgressDropsWithoutClaimIdStayActive() {
+        assertEquals(
+            LiveUpdateLogic.DROP_ACTIVE,
+            LiveUpdateLogic.resolveDropState(
+                isClaimed = false,
+                currentMinutes = 5,
+                requiredMinutes = 60,
+                expiresAtMs = 10_000L,
+                nowMs = 1_000L,
+                hasPreconditionsMet = true,
+                isAccountConnected = true,
+            ),
+        )
+        assertEquals(
+            LiveUpdateLogic.DROP_PAUSED,
+            LiveUpdateLogic.resolveDropState(
+                isClaimed = false,
+                currentMinutes = 5,
+                requiredMinutes = 60,
+                expiresAtMs = 10_000L,
+                nowMs = 1_000L,
+                hasPreconditionsMet = false,
+                isAccountConnected = true,
+            ),
+        )
+        assertEquals(
+            LiveUpdateLogic.DROP_COMPLETED,
+            LiveUpdateLogic.resolveDropState(
+                isClaimed = false,
+                currentMinutes = 60,
+                requiredMinutes = 60,
+                expiresAtMs = 10_000L,
+                nowMs = 1_000L,
+            ),
+        )
+        assertEquals(
+            LiveUpdateLogic.DROP_EXPIRED,
+            LiveUpdateLogic.resolveDropState(
+                isClaimed = false,
+                currentMinutes = 20,
+                requiredMinutes = 60,
+                expiresAtMs = 500L,
+                nowMs = 1_000L,
+            ),
+        )
+        assertTrue(
+            LiveUpdateLogic.dropIsEligibleForAutoTrack(
+                isClaimed = false,
+                sessionOnly = false,
+                currentMinutes = 0,
+                requiredMinutes = 60,
+                expiresAtMs = 10_000L,
+                nowMs = 1_000L,
+                hasPreconditionsMet = true,
+                isAccountConnected = true,
+            ),
+        )
+        assertFalse(
+            LiveUpdateLogic.dropIsEligibleForAutoTrack(
+                isClaimed = false,
+                sessionOnly = true,
+                currentMinutes = 10,
+                requiredMinutes = 60,
+                expiresAtMs = 10_000L,
+                nowMs = 1_000L,
+                hasPreconditionsMet = true,
+                isAccountConnected = true,
+            ),
+        )
+    }
+
+    @Test
+    fun formatAccentHexStripsAlpha() {
+        assertEquals("#FF2D55", LiveUpdateLogic.formatAccentHex(0xFFFF2D55.toInt()))
+        assertEquals("#00E5FF", LiveUpdateLogic.formatAccentHex(0x8000E5FF.toInt()))
+    }
+
+    @Test
     fun chatBubbleTagsAreStableAndFeatureScoped() {
         assertEquals("xtra_chat_bubble:123", LiveUpdateLogic.chatBubbleTag("123"))
     }
