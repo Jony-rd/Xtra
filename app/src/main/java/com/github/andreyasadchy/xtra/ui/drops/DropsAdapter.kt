@@ -381,16 +381,14 @@ class DropsAdapter(
             val rewardsVisible = expanded && !detailsLoading
             val rewards = if (rewardsVisible) {
                 campaign.drops
-                    .sortedWith(
-                        compareBy<TwitchChannelDrop> { drop ->
-                            val inv = progressByDropId[drop.id]
-                            when {
-                                inv?.isClaimable == true -> 0
-                                inv?.isClaimed == true -> 2
-                                else -> 1
-                            }
-                        },
-                    )
+                    .sortedBy { drop ->
+                        val inv = progressByDropId[drop.id]
+                        when {
+                            inv?.isClaimable == true -> 0
+                            inv?.isClaimed == true -> 2
+                            else -> 1
+                        }
+                    }
                     .flatMap { drop ->
                         val inv = progressByDropId[drop.id]
                         val progressTag = when {
