@@ -380,27 +380,38 @@ class DropsAdapter(
             ).joinToString(" · ")
             val rewardsVisible = expanded && !detailsLoading
             val rewards = if (rewardsVisible) {
-                campaign.drops.flatMap { drop ->
-                    val inv = progressByDropId[drop.id]
-                    val progressTag = when {
-                        inv?.isClaimed == true -> context.getString(R.string.drops_completed_badge)
-                        inv?.isClaimable == true -> context.getString(R.string.stream_drops_ready)
-                        inv != null && inv.displayedCurrentMinutesWatched > 0 && drop.requiredMinutesWatched > 0 ->
-                            "${inv.displayedCurrentMinutesWatched}/${drop.requiredMinutesWatched}m"
-                        drop.requiredMinutesWatched > 0 -> "${drop.requiredMinutesWatched}m"
-                        else -> null
+                campaign.drops
+                    .sortedWith(
+                        compareBy<TwitchChannelDrop> { drop ->
+                            val inv = progressByDropId[drop.id]
+                            when {
+                                inv?.isClaimable == true -> 0
+                                inv?.isClaimed == true -> 2
+                                else -> 1
+                            }
+                        },
+                    )
+                    .flatMap { drop ->
+                        val inv = progressByDropId[drop.id]
+                        val progressTag = when {
+                            inv?.isClaimed == true -> context.getString(R.string.drops_completed_badge)
+                            inv?.isClaimable == true -> context.getString(R.string.stream_drops_ready)
+                            inv != null && inv.displayedCurrentMinutesWatched > 0 && drop.requiredMinutesWatched > 0 ->
+                                "${inv.displayedCurrentMinutesWatched}/${drop.requiredMinutesWatched}m"
+                            drop.requiredMinutesWatched > 0 -> "${drop.requiredMinutesWatched}m"
+                            else -> null
+                        }
+                        val prefix = listOfNotNull(drop.dayLabel, drop.dropTypeLabel, progressTag).joinToString(" · ")
+                        drop.benefits.ifEmpty {
+                            listOf(TwitchDropBenefit(drop.name ?: context.getString(R.string.drops), null))
+                        }.map { benefit ->
+                            benefit.copy(
+                                name = benefit.name?.let { name ->
+                                    if (prefix.isBlank()) name else "$prefix · $name"
+                                } ?: prefix.takeIf { it.isNotBlank() },
+                            )
+                        }
                     }
-                    val prefix = listOfNotNull(drop.dayLabel, drop.dropTypeLabel, progressTag).joinToString(" · ")
-                    drop.benefits.ifEmpty {
-                        listOf(TwitchDropBenefit(drop.name ?: context.getString(R.string.drops), null))
-                    }.map { benefit ->
-                        benefit.copy(
-                            name = benefit.name?.let { name ->
-                                if (prefix.isBlank()) name else "$prefix · $name"
-                            } ?: prefix.takeIf { it.isNotBlank() },
-                        )
-                    }
-                }
             } else emptyList()
             bindRewards(
                 rewards,

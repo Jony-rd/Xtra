@@ -400,8 +400,19 @@ class StreamDropsBottomSheet : BottomSheetDialogFragment() {
                 val live = liveSnapshots[catalogDrop.id]
                 val completedReward = completedRewardDrops[catalogDrop.id]
                     ?: completedRewardDrops[campaign.id]
+                val ownedRewardBadge = campaign.isRewardCampaign &&
+                    isRewardDropEarned(
+                        campaign.id,
+                        listOf(
+                            campaign.name,
+                            campaign.localizedTitle,
+                            catalogDrop.name,
+                            catalogDrop.benefits.firstOrNull()?.name,
+                        ),
+                    )
                 val rewardDone = completedReward != null ||
-                    (campaign.isRewardCampaign && (campaign.id in completedCampaignIds || catalogDrop.id in completedCampaignIds))
+                    (campaign.isRewardCampaign && (campaign.id in completedCampaignIds || catalogDrop.id in completedCampaignIds)) ||
+                    ownedRewardBadge
                 val requiredMinutes = catalogDrop.requiredMinutesWatched.takeIf { it > 0 }
                     ?: inv?.requiredMinutesWatched
                     ?: live?.requiredMinutesWatched

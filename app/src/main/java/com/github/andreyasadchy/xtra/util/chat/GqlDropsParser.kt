@@ -228,9 +228,8 @@ internal object GqlDropsParser {
                 val rewardClaimed = isCompleted ||
                     reward.optJSONObject("self")?.optBoolean("isClaimed", false) == true ||
                     reward.optBoolean("isClaimed", false)
-                val rewardEarned = rewardClaimed || currentMinutes > 0
-                if (!rewardEarned) continue
-                if (rewardClaimed) completedRewardCampaignIds += rewardId
+                if (!rewardClaimed) continue
+                completedRewardCampaignIds += rewardId
                 val rewardName = reward.optionalString("name") ?: campName
                 val rewardImage = reward.optJSONObject("thumbnailImage")?.optionalString("image1xURL", "imageURL")
                     ?: reward.optJSONObject("bannerImage")?.optionalString("image1xURL", "imageURL")

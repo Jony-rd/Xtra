@@ -243,7 +243,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         }
         binding.streamDeckButton.setOnClickListener {
             showStreamDeckPanel(
-                knobSide = if (isEffectiveLandscape()) StreamDeckKnobSide.RIGHT else StreamDeckKnobSide.NONE,
+                knobSide = StreamDeckKnobSide.NONE,
                 toggleButton = binding.streamDeckButton,
             )
         }

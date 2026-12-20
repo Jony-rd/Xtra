@@ -411,6 +411,88 @@ object MultiviewStreamDeckDialog {
             overlayRef = ActiveOverlay(hostContainer, effectiveKnobSide, ::cleanupOverlay)
             activeOverlay = overlayRef
 
+            // Left/Right landscape buttons open the ~40%-width zero-scroll pillar side deck.
+            // The middle button (StreamDeckKnobSide.NONE) opens the OG full 2x2 center deck below.
+            if (isLandscape && effectiveKnobSide != StreamDeckKnobSide.NONE) {
+                val sideDeck = CompactSideStreamDeck.build(
+                    context = context,
+                    appContext = appContext,
+                    hostWidth = hostWidth,
+                    hostHeight = hostHeight,
+                    side = effectiveKnobSide,
+                    viewModel = viewModel,
+                    stateProvider = stateProvider,
+                    playbackProvider = playbackProvider,
+                    healthProvider = healthProvider,
+                    overlayScope = overlayScope,
+                    uiHandler = uiHandler,
+                    isActive = { !cleanedUp && activeOverlay === overlayRef },
+                    onHoldStateChanged = ::setInteractionHold,
+                    onInteraction = ::resetDismissTimer,
+                    onOpenSleepTimer = onOpenSleepTimer,
+                    onOpenNormalPlayer = onOpenNormalPlayer,
+                    onDismiss = ::cleanupOverlay,
+                    onReadBrightness = onReadBrightness,
+                    onSetBrightness = onSetBrightness,
+                )
+                volumeReceiver = sideDeck.volumeReceiver
+                syncSystemVolumeUi = sideDeck.syncSystemVolumeUi
+                val sideHealthTicker = object : Runnable {
+                    override fun run() {
+                        if (cleanedUp || activeOverlay !== overlayRef) return
+                        val healthMap = runCatching { healthProvider() }.getOrDefault(emptyMap())
+                        sideDeck.updateHealth(healthMap)
+                        sideDeck.syncSystemVolumeUi()
+                        uiHandler.postDelayed(this, HEALTH_REFRESH_MS)
+                    }
+                }
+                val sideLp = FrameLayout.LayoutParams(sideDeck.widthPx, sideDeck.heightPx).apply {
+                    gravity = Gravity.CENTER_VERTICAL or if (effectiveKnobSide == StreamDeckKnobSide.LEFT) {
+                        Gravity.LEFT
+                    } else {
+                        Gravity.RIGHT
+                    }
+                }
+                val overlayWrapper = createTouchInterceptWrapper(
+                    context = context,
+                    chassis = sideDeck.chassis,
+                    knobView = null,
+                    toolbarView = toolbarView,
+                    toggleButton = toggleButton,
+                    onInteraction = ::resetDismissTimer,
+                    onDismissImmediate = ::cleanupOverlay,
+                    onDismissDeferred = { view -> view.post { cleanupOverlay() } },
+                ).apply {
+                    clipChildren = false
+                    clipToPadding = false
+                }
+                overlayWrapper.addView(sideDeck.chassis, sideLp)
+                hostContainer.removeAllViews()
+                hostContainer.clipChildren = false
+                hostContainer.clipToPadding = false
+                hostContainer.addView(
+                    overlayWrapper,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+                hostContainer.visibility = View.VISIBLE
+                hostContainer.bringToFront()
+                val slideFrom = if (effectiveKnobSide == StreamDeckKnobSide.LEFT) -ui.dp(18).toFloat() else ui.dp(18).toFloat()
+                sideDeck.chassis.alpha = 0f
+                sideDeck.chassis.translationX = slideFrom
+                sideDeck.chassis.animate()
+                    .alpha(1f)
+                    .translationX(0f)
+                    .setDuration(170L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+                uiHandler.postDelayed(sideHealthTicker, HEALTH_REFRESH_MS)
+                resetDismissTimer()
+                return
+            }
+
             val baseMaxHeight = (hostHeight * (if (isLandscape) 0.92f else 0.84f)).roundToInt()
             val availBelowHeader = if (shouldAnchorUnderHeader && localAnchorBottom != null) {
                 hostHeight - localAnchorBottom - ui.dp(8)
@@ -861,12 +943,18 @@ object MultiviewStreamDeckDialog {
             mainColumn.addView(streamScroll)
             mainColumn.addView(bottomMacros.card)
 
-            // 6. Measure, position (10% side gap in landscape), and attach inside hostContainer
-            val sideGapRatio = 0.10f
+            // 6. Measure, position, and attach inside hostContainer (centered OG 2x2 deck)
+            val isCenteredOgDeck = isLandscape && effectiveKnobSide == StreamDeckKnobSide.NONE
+            val sideGapRatio = if (isCenteredOgDeck) 0f else 0.10f
             val computeLandscapeWidth: (Int) -> Int = { availableW ->
-                val gapPx = (availableW * sideGapRatio).roundToInt()
-                val desired = (availableW * 0.48f).roundToInt().coerceIn(ui.dp(340), ui.dp(450))
-                desired.coerceAtMost((availableW - gapPx - ui.dp(12)).coerceAtLeast(ui.dp(260)))
+                if (isCenteredOgDeck) {
+                    (availableW * 0.84f).roundToInt().coerceIn(ui.dp(520), ui.dp(760))
+                        .coerceAtMost((availableW - ui.dp(16)).coerceAtLeast(ui.dp(320)))
+                } else {
+                    val gapPx = (availableW * sideGapRatio).roundToInt()
+                    val desired = (availableW * 0.48f).roundToInt().coerceIn(ui.dp(340), ui.dp(450))
+                    desired.coerceAtMost((availableW - gapPx - ui.dp(12)).coerceAtLeast(ui.dp(260)))
+                }
             }
             val cardWidth = if (isLandscape) {
                 computeLandscapeWidth(hostWidth)
@@ -885,6 +973,9 @@ object MultiviewStreamDeckDialog {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
             when {
+                isLandscape && isCenteredOgDeck -> {
+                    chassisLp.gravity = Gravity.CENTER
+                }
                 isLandscape -> {
                     if (effectiveKnobSide == StreamDeckKnobSide.LEFT) {
                         chassisLp.gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
@@ -994,7 +1085,7 @@ object MultiviewStreamDeckDialog {
                         lp.width = targetHostWidth
                         lpChanged = true
                     }
-                    if (isLandscape) {
+                    if (isLandscape && !isCenteredOgDeck) {
                         val actualGap = (hostContainer.width * sideGapRatio).roundToInt()
                         if (effectiveKnobSide == StreamDeckKnobSide.LEFT && lp.leftMargin != actualGap) {
                             lp.leftMargin = actualGap
@@ -1859,8 +1950,8 @@ object MultiviewStreamDeckDialog {
         healthUpdaters.clear()
 
         val streams = ui.stateProvider().streams.toList()
-        // Always stack stream cards in one tight vertical column (squeezed single-column deck).
-        val useTwoColumns = false
+        // Use a 2-column grid for the centered OG landscape Stream Deck so all 4 streams fit cleanly.
+        val useTwoColumns = ui.isLandscape && streams.size > 1
         val cardSlots = mutableListOf<StreamCardSlot>()
         if (useTwoColumns) {
             val rows = streams.chunked(2)

@@ -489,9 +489,18 @@ class DropsRepository(
                 } else {
                     0
                 }
+                val ownedRewardBadge = campaign.isRewardCampaign &&
+                    badgeLibraryRepository?.isRewardBadgeOwned(
+                        campaign.id,
+                        campaign.name,
+                        campaign.localizedTitle,
+                        catalogDrop.name,
+                        benefit?.name,
+                    ) == true
                 val isClaimed = (inv?.isClaimed == true) ||
                     (catalogDrop.id in claimedDropIds) ||
-                    (campaign.isRewardCampaign && (campaign.id in mergedCompletedRewardIds || catalogDrop.id in mergedCompletedRewardIds))
+                    (campaign.isRewardCampaign && (campaign.id in mergedCompletedRewardIds || catalogDrop.id in mergedCompletedRewardIds)) ||
+                    ownedRewardBadge
                 val baseMinutes = clampMinutesWatched(
                     maxOf(inv?.currentMinutesWatched ?: 0, sessionMinutes),
                     requiredMinutes,

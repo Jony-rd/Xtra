@@ -473,7 +473,7 @@ class MultiviewPlaybackCoordinator(
             val staleConfig = slot.configurationFingerprint != null &&
                 slot.configurationFingerprint != currentConfig.fingerprint
             val liveOffset = currentLiveOffsetMs(slot.player) ?: 0L
-            val severeLag = liveOffset >= 12_000L
+            val severeLag = liveOffset >= 25_000L
             val staleStream = staleAfterIdle &&
                 (!wasSlotPlayingInBackground || slot.player.playbackState != Player.STATE_READY)
             val shouldReload = isReopen || staleStream || stuckLoading || missingSource || staleConfig ||
@@ -726,14 +726,14 @@ class MultiviewPlaybackCoordinator(
         val initialLivePolicy = livePolicies.forMode(liveSettings.mode)
         val liveController = AdaptiveLivePlaybackController(
             initialPolicy = initialLivePolicy,
-            adaptiveEnabled = false,
+            adaptiveEnabled = initialLivePolicy.lowLatency,
             policySet = livePolicies,
         )
         val liveSpeedControl = AdaptiveLivePlaybackSpeedControl(
             DefaultLivePlaybackSpeedControl.Builder().build(),
         ).apply {
             setAdaptiveTargetLiveOffsetUs(initialLivePolicy.targetOffsetMs * 1_000L)
-            setRebufferTargetAdaptationEnabled(false)
+            setRebufferTargetAdaptationEnabled(initialLivePolicy.lowLatency)
         }
         val applyLivePolicy = {
             liveSpeedControl.setAdaptiveTargetLiveOffsetUs(liveController.currentPolicy().targetOffsetMs * 1_000L)
@@ -824,8 +824,13 @@ class MultiviewPlaybackCoordinator(
                             val canRecordRebuffer = shouldPlayWhenReady(slot) &&
                                 slot.hasMediaSource &&
                                 (now - slot.lastIntentionalSeekRealtimeMs >= SEEK_REBUFFER_GRACE_MS)
-                            if (canRecordRebuffer && slot.recordRebuffer()) {
-                                applyQuality(slot)
+                            if (canRecordRebuffer) {
+                                if (slot.liveController.onRebuffer(now)) {
+                                    slot.applyLivePolicy()
+                                }
+                                if (slot.recordRebuffer()) {
+                                    applyQuality(slot)
+                                }
                             }
                             if (slot.status == MultiviewSlotStatus.LIVE || slot.status == MultiviewSlotStatus.LOADING) {
                                 scheduleBufferingUiUpdate(slot)
@@ -1068,10 +1073,10 @@ class MultiviewPlaybackCoordinator(
         val initialPolicy = initialPolicies.forMode(liveSettings.mode)
         slot.liveController.reset(
             initialPolicy = initialPolicy,
-            enabled = false,
+            enabled = initialPolicy.lowLatency,
             policies = initialPolicies,
         )
-        slot.liveSpeedControl.setRebufferTargetAdaptationEnabled(false)
+        slot.liveSpeedControl.setRebufferTargetAdaptationEnabled(initialPolicy.lowLatency)
         slot.applyLivePolicy()
         slot.loadJob = ensureScope().launch {
             publish(slot, MultiviewSlotStatus.LOADING)
@@ -2615,8 +2620,8 @@ class MultiviewPlaybackCoordinator(
         private const val MULTIVARIANT_PLAYLIST_REGEX = "^usher\\.ttvnw\\.net$"
         private const val MEDIA_PLAYLIST_REGEX = "^(?:[a-z0-9-]+\\.playlist\\.(?:live-video|ttvnw)\\.net|video-weaver\\.[a-z0-9-]+\\.hls\\.ttvnw\\.net)$"
         private const val MANUAL_RELOAD_LIVE_OFFSET_MS = 7_000L
-        private const val AUTO_CATCH_UP_RELOAD_LIVE_OFFSET_MS = 12_000L
-        private const val AUTO_CATCH_UP_RELOAD_COOLDOWN_MS = 60_000L
+        private const val AUTO_CATCH_UP_RELOAD_LIVE_OFFSET_MS = 28_000L
+        private const val AUTO_CATCH_UP_RELOAD_COOLDOWN_MS = 120_000L
     }
 }
 

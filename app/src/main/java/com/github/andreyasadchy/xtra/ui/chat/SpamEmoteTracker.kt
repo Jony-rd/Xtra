@@ -56,14 +56,21 @@ class SpamEmoteTracker(
 
     /** Adds every emote of the given row pieces and returns the current fixed-position slots. */
     @Synchronized
-    fun record(pieces: List<ChatPiece>, nowMs: Long = System.currentTimeMillis()): List<SpamEmote> {
+    fun record(
+        pieces: List<ChatPiece>,
+        nowMs: Long = System.currentTimeMillis(),
+        allowedNames: Set<String>? = null,
+    ): List<SpamEmote> {
         addPieces(pieces, nowMs)
-        return ranking(nowMs)
+        return ranking(nowMs, allowedNames)
     }
 
     /** Returns the active emotes in fixed positional order without adding new uses. */
     @Synchronized
-    fun ranking(nowMs: Long = System.currentTimeMillis()): List<SpamEmote> {
+    fun ranking(
+        nowMs: Long = System.currentTimeMillis(),
+        allowedNames: Set<String>? = null,
+    ): List<SpamEmote> {
         val usesIter = uses.entries.iterator()
         while (usesIter.hasNext()) {
             val entry = usesIter.next()
@@ -75,12 +82,12 @@ class SpamEmoteTracker(
             }
         }
 
-        // Remove only entries with missing asset keys; otherwise keep indices frozen so neighbors
-        // never slide sideways into a spot the user is reaching for.
+        // Remove entries with missing asset keys or emotes the user can no longer send so locked
+        // sub-only emotes never appear in the quick-send strip or send as plain text.
         val keyCheckIter = slots.listIterator()
         while (keyCheckIter.hasNext()) {
             val name = keyCheckIter.next()
-            if (keys[name].isNullOrBlank()) {
+            if (keys[name].isNullOrBlank() || (allowedNames != null && name !in allowedNames)) {
                 keyCheckIter.remove()
                 slotEnteredAtMs.remove(name)
             }
@@ -111,7 +118,8 @@ class SpamEmoteTracker(
             .filter { entry ->
                 entry.value.size >= minUses &&
                     entry.key !in slotEnteredAtMs &&
-                    !keys[entry.key].isNullOrBlank()
+                    !keys[entry.key].isNullOrBlank() &&
+                    (allowedNames == null || entry.key in allowedNames)
             }
             .sortedWith(
                 compareByDescending<Map.Entry<String, ArrayDeque<Long>>> { it.value.size }

@@ -517,7 +517,7 @@ class DropsFragment : Fragment(), Scrollable {
         }
         val claimedAndEarned = (visibleDrops.filter { it.isClaimed } +
             inventoryState.gameEventDrops.filterNot(TwitchDrop::isSubscriptionDrop) +
-            inventoryState.completedRewardDrops.values.filterNot(TwitchDrop::isSubscriptionDrop))
+            inventoryState.completedRewardDrops.values.filter { !it.isSubscriptionDrop && it.isClaimed })
             .distinctBy { it.id }
             .sortedByDescending { it.awardedAt ?: it.campaignEndTime.orEmpty() }
         claimedAndEarned.takeIf { it.isNotEmpty() }?.let {
@@ -540,7 +540,12 @@ class DropsFragment : Fragment(), Scrollable {
         state: DropsPageUiState,
         inventoryDrops: List<TwitchDrop>,
     ): List<DropsRow> = buildList {
-        val progressByDropId = inventoryDrops.associateBy { it.id }
+        val progressByDropId = buildMap {
+            state.inventory.completedRewardDrops.values
+                .filter { it.isClaimed }
+                .forEach { put(it.id, it) }
+            inventoryDrops.forEach { put(it.id, it) }
+        }
         state.campaigns.filterNot { it.isUpcoming }.takeIf { it.isNotEmpty() }?.let {
             add(DropsRow.Section(getString(R.string.drops_active_campaigns).uppercase()))
             it.forEach { campaign -> add(DropsRow.Campaign(campaign, progressByDropId)) }

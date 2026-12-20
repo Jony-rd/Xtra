@@ -164,41 +164,108 @@ internal object StreamerPaletteCache {
     ): StreamerPalette {
         val secondaryHue: Float
         val secondarySat: Float
+        val avatarToBannerPrimary = hueDistance(avatar.primaryHue, banner.primaryHue)
+        val avatarToBannerSecondary = hueDistance(avatar.primaryHue, banner.secondaryHue)
         when {
-            hueDistance(avatar.primaryHue, banner.primaryHue) >= 20f -> {
+            avatarToBannerPrimary in 34f..170f -> {
                 secondaryHue = banner.primaryHue
-                secondarySat = banner.primarySat.coerceIn(0.58f, 0.88f)
+                secondarySat = banner.primarySat.coerceIn(0.68f, 0.94f)
             }
-            hueDistance(avatar.primaryHue, banner.secondaryHue) >= 20f -> {
+            avatarToBannerSecondary in 34f..170f -> {
                 secondaryHue = banner.secondaryHue
-                secondarySat = banner.secondarySat.coerceIn(0.58f, 0.88f)
+                secondarySat = banner.secondarySat.coerceIn(0.68f, 0.94f)
+            }
+            avatarToBannerPrimary >= 20f -> {
+                secondaryHue = nudgeAway(avatar.primaryHue, banner.primaryHue, minSeparation = 42f)
+                secondarySat = banner.primarySat.coerceIn(0.68f, 0.94f)
             }
             else -> {
-                secondaryHue = avatar.secondaryHue
-                secondarySat = avatar.secondarySat
+                secondaryHue = nudgeAway(avatar.primaryHue, avatar.secondaryHue, minSeparation = 46f)
+                secondarySat = avatar.secondarySat.coerceIn(0.68f, 0.92f)
             }
         }
-        val primary = ColorUtils.HSLToColor(floatArrayOf(avatar.primaryHue, avatar.primarySat, 0.58f))
-        val secondary = ColorUtils.HSLToColor(floatArrayOf(secondaryHue, secondarySat, 0.52f))
+        val primarySat = avatar.primarySat.coerceIn(0.70f, 0.95f)
+        val primary = ColorUtils.HSLToColor(floatArrayOf(avatar.primaryHue, primarySat, 0.57f))
+        val secondary = ColorUtils.HSLToColor(floatArrayOf(secondaryHue, secondarySat, 0.53f))
+        val highlightHue = circularLerp(avatar.primaryHue, secondaryHue, 0.22f)
         val highlight = ColorUtils.HSLToColor(
-            floatArrayOf(avatar.primaryHue, (avatar.primarySat + 0.1f).coerceAtMost(0.95f), 0.78f),
+            floatArrayOf(highlightHue, (primarySat + 0.12f).coerceAtMost(0.98f), 0.79f),
         )
         return StreamerPalette(primary, secondary, highlight)
     }
 
     private fun paletteFromStats(stats: BitmapColorStats): StreamerPalette {
-        val primary = ColorUtils.HSLToColor(floatArrayOf(stats.primaryHue, stats.primarySat, 0.58f))
-        val secondary = ColorUtils.HSLToColor(floatArrayOf(stats.secondaryHue, stats.secondarySat, 0.52f))
+        val primarySat = stats.primarySat.coerceIn(0.70f, 0.95f)
+        val secondaryHue = nudgeAway(stats.primaryHue, stats.secondaryHue, minSeparation = 46f)
+        val secondarySat = stats.secondarySat.coerceIn(0.68f, 0.92f)
+        val primary = ColorUtils.HSLToColor(floatArrayOf(stats.primaryHue, primarySat, 0.57f))
+        val secondary = ColorUtils.HSLToColor(floatArrayOf(secondaryHue, secondarySat, 0.53f))
+        val highlightHue = circularLerp(stats.primaryHue, secondaryHue, 0.22f)
         val highlight = ColorUtils.HSLToColor(
-            floatArrayOf(stats.primaryHue, (stats.primarySat + 0.1f).coerceAtMost(0.95f), 0.78f),
+            floatArrayOf(highlightHue, (primarySat + 0.12f).coerceAtMost(0.98f), 0.79f),
         )
         return StreamerPalette(primary, secondary, highlight)
     }
 
+    /**
+     * Ensures adjacent stream pillars stay visually distinct when multiple streamers share
+     * similar avatar hues (e.g. two blue avatars shift slightly into distinct neon tones).
+     */
+    fun ensureDistinctPalettes(palettes: List<StreamerPalette>): List<StreamerPalette> {
+        if (palettes.size <= 1) return palettes
+        val usedHues = mutableListOf<Float>()
+        val hsl = FloatArray(3)
+        return palettes.mapIndexed { idx, palette ->
+            ColorUtils.colorToHSL(palette.primary, hsl)
+            var hue = hsl[0]
+            val sat = hsl[1].coerceIn(0.68f, 0.95f)
+            val light = hsl[2].coerceIn(0.50f, 0.64f)
+            val tooClose = usedHues.any { existing -> hueDistance(existing, hue) < 28f }
+            if (tooClose) {
+                val shiftCandidates = floatArrayOf(34f, -34f, 58f, -58f, 86f, -86f, 120f)
+                val best = shiftCandidates
+                    .map { (hue + it + 360f) % 360f }
+                    .maxByOrNull { candidate ->
+                        usedHues.minOfOrNull { existing -> hueDistance(existing, candidate) } ?: 180f
+                    }
+                if (best != null) hue = best
+            }
+            usedHues.add(hue)
+            if (!tooClose && idx == 0) {
+                palette
+            } else if (!tooClose) {
+                palette
+            } else {
+                val secHsl = FloatArray(3)
+                ColorUtils.colorToHSL(palette.secondary, secHsl)
+                val secHue = nudgeAway(hue, secHsl[0], minSeparation = 46f)
+                StreamerPalette(
+                    primary = ColorUtils.HSLToColor(floatArrayOf(hue, sat, light)),
+                    secondary = ColorUtils.HSLToColor(floatArrayOf(secHue, secHsl[1].coerceIn(0.68f, 0.92f), 0.53f)),
+                    highlight = ColorUtils.HSLToColor(
+                        floatArrayOf(circularLerp(hue, secHue, 0.22f), (sat + 0.12f).coerceAtMost(0.98f), 0.80f),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun nudgeAway(anchorHue: Float, targetHue: Float, minSeparation: Float): Float {
+        if (hueDistance(anchorHue, targetHue) >= minSeparation) return targetHue
+        val signedDiff = ((targetHue - anchorHue + 540f) % 360f) - 180f
+        val dir = if (signedDiff >= 0f) 1f else -1f
+        return (anchorHue + dir * minSeparation + 360f) % 360f
+    }
+
+    private fun circularLerp(a: Float, b: Float, t: Float): Float {
+        val diff = ((b - a + 540f) % 360f) - 180f
+        return (a + diff * t + 360f) % 360f
+    }
+
     private fun extractColorStats(bitmap: Bitmap): BitmapColorStats? {
         val maxOrig = maxOf(bitmap.width, bitmap.height)
-        val scaled = if (maxOrig > 28) {
-            val scale = 28f / maxOrig.toFloat()
+        val scaled = if (maxOrig > 32) {
+            val scale = 32f / maxOrig.toFloat()
             val w = (bitmap.width * scale).toInt().coerceAtLeast(1)
             val h = (bitmap.height * scale).toInt().coerceAtLeast(1)
             Bitmap.createScaledBitmap(bitmap, w, h, true)
@@ -221,9 +288,13 @@ internal object StreamerPaletteCache {
                 val hue = hsl[0]
                 val sat = hsl[1]
                 val light = hsl[2]
-                if (sat < 0.16f || light < 0.12f || light > 0.90f) continue
+                if (sat < 0.20f || light < 0.14f || light > 0.88f) continue
                 colorfulCount++
-                val weight = sat * (1.25f - abs(light - 0.52f) * 1.4f).coerceAtLeast(0.15f)
+                // Strongly prefer vivid neon accent tones over muddy skin-tone/desaturated background pixels.
+                val vibrancyBoost = 0.55f + sat * sat * 1.65f
+                val skinTonePenalty = if (hue in 16f..42f && sat < 0.58f && light in 0.48f..0.80f) 0.35f else 1f
+                val lightWeight = (1.30f - abs(light - 0.52f) * 1.5f).coerceAtLeast(0.18f)
+                val weight = sat * vibrancyBoost * lightWeight * skinTonePenalty
                 val bucket = ((hue / 15f).toInt()).coerceIn(0, 23)
                 bucketWeight[bucket] += weight
                 bucketHueSum[bucket] += hue * weight
@@ -245,28 +316,28 @@ internal object StreamerPaletteCache {
             bestBucket * 15f + 7.5f
         }
         val primarySat = if (bucketWeight[bestBucket] > 0f) {
-            (bucketSatSum[bestBucket] / bucketWeight[bestBucket]).coerceIn(0.62f, 0.90f)
+            (bucketSatSum[bestBucket] / bucketWeight[bestBucket]).coerceIn(0.68f, 0.94f)
         } else {
-            0.76f
+            0.80f
         }
         var secondBucket = -1
         for (i in 0 until 24) {
             val hueDiff = abs(i - bestBucket).let { d -> minOf(d, 24 - d) }
-            if (hueDiff >= 2 && bucketWeight[i] > 0f) {
+            if (hueDiff >= 3 && bucketWeight[i] > 0f) {
                 if (secondBucket == -1 || bucketWeight[i] > bucketWeight[secondBucket]) {
                     secondBucket = i
                 }
             }
         }
-        val secondaryHue = if (secondBucket >= 0 && bucketWeight[secondBucket] > bucketWeight[bestBucket] * 0.22f) {
+        val secondaryHue = if (secondBucket >= 0 && bucketWeight[secondBucket] > bucketWeight[bestBucket] * 0.18f) {
             (bucketHueSum[secondBucket] / bucketWeight[secondBucket]).coerceIn(0f, 360f)
         } else {
-            (primaryHue + 38f) % 360f
+            (primaryHue + 48f) % 360f
         }
-        val secondarySat = if (secondBucket >= 0 && bucketWeight[secondBucket] > bucketWeight[bestBucket] * 0.22f) {
-            (bucketSatSum[secondBucket] / bucketWeight[secondBucket]).coerceIn(0.58f, 0.88f)
+        val secondarySat = if (secondBucket >= 0 && bucketWeight[secondBucket] > bucketWeight[bestBucket] * 0.18f) {
+            (bucketSatSum[secondBucket] / bucketWeight[secondBucket]).coerceIn(0.64f, 0.92f)
         } else {
-            (primarySat * 0.92f).coerceIn(0.58f, 0.86f)
+            (primarySat * 0.94f).coerceIn(0.64f, 0.90f)
         }
         return BitmapColorStats(primaryHue, primarySat, secondaryHue, secondarySat)
     }

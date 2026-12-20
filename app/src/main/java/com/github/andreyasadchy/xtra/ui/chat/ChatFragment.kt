@@ -4241,7 +4241,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 val pieces = ArrayList<ChatPiece>()
                 newRows.forEach { row -> pieces.addAll(row.pieces) }
                 if (pieces.isNotEmpty()) {
-                    val ranking = spamEmoteTracker.record(pieces)
+                    val ranking = spamEmoteTracker.record(pieces, allowedNames = viewModel.usableQuickEmoteNames())
                     _binding?.root?.post {
                         refreshSpamEmoteStrip(ranking)
                     }
@@ -4256,7 +4256,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                         spamEmoteTracker.addPieces(rows[index].pieces, msgTime)
                     }
                 }
-                val ranking = spamEmoteTracker.ranking(nowMs)
+                val ranking = spamEmoteTracker.ranking(nowMs, allowedNames = viewModel.usableQuickEmoteNames())
                 if (ranking.isNotEmpty()) {
                     _binding?.root?.post {
                         refreshSpamEmoteStrip(ranking)
@@ -4370,7 +4370,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 while (true) {
                     delay(1_000)
                     val adapter = spamEmoteAdapter ?: continue
-                    val ranking = spamEmoteTracker.ranking()
+                    val ranking = spamEmoteTracker.ranking(allowedNames = viewModel.usableQuickEmoteNames())
                     if (ranking.isEmpty() && adapter.itemCount == 0) continue
                     refreshSpamEmoteStrip(ranking)
                 }
@@ -4425,7 +4425,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         spamEmoteAdapter?.setTileSizePx(tilePx)
         if (gapChanged) strip.invalidateItemDecorations()
         if (slotsChanged) {
-            val ranking = spamEmoteTracker.ranking()
+            val ranking = spamEmoteTracker.ranking(allowedNames = viewModel.usableQuickEmoteNames())
             if (ranking.isNotEmpty() || (spamEmoteAdapter?.itemCount ?: 0) > 0) {
                 refreshSpamEmoteStrip(ranking, force = true)
             }

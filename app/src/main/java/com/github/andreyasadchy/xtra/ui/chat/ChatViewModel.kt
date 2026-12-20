@@ -4160,6 +4160,20 @@ class ChatViewModel(
             .filter { !it.name.isNullOrBlank() && isPickerProviderEnabled(it) }
     }
 
+    /**
+     * Returns the exact set of emote codes the signed-in user can currently send in this channel
+     * (unlocked Twitch emotes + active third-party/personal emotes), or null before the catalog loads.
+     */
+    fun usableQuickEmoteNames(): Set<String>? {
+        val emotes = currentPickerEmotes()
+        if (emotes.isEmpty()) return null
+        return HashSet<String>(emotes.size).apply {
+            emotes.forEach { emote ->
+                emote.name?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+            }
+        }
+    }
+
     fun twitchPickerEmotes(): List<Emote> = synchronized(userEmotes) {
         userEmotes.toList()
     }.filter { !it.name.isNullOrBlank() }
