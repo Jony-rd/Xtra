@@ -123,7 +123,9 @@ object LiveUpdateLogic {
         nowMs: Long,
         hasPreconditionsMet: Boolean,
         isAccountConnected: Boolean,
+        isDismissed: Boolean = false,
     ): Boolean = !isClaimed &&
+        !isDismissed &&
         !sessionOnly &&
         hasPreconditionsMet &&
         isAccountConnected &&

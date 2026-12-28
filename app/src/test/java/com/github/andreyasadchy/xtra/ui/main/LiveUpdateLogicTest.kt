@@ -130,6 +130,19 @@ class LiveUpdateLogicTest {
                 isAccountConnected = true,
             ),
         )
+        assertFalse(
+            LiveUpdateLogic.dropIsEligibleForAutoTrack(
+                isClaimed = false,
+                sessionOnly = false,
+                currentMinutes = 104,
+                requiredMinutes = 120,
+                expiresAtMs = 10_000L,
+                nowMs = 1_000L,
+                hasPreconditionsMet = true,
+                isAccountConnected = true,
+                isDismissed = true,
+            ),
+        )
     }
 
     @Test

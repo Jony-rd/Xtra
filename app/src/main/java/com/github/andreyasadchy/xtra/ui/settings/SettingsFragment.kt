@@ -1201,7 +1201,7 @@ class SettingsFragment : MaterialPreferenceFragment() {
                     if (settingsScreen == SCREEN_PREDICTION_LIVE_UPDATES) {
                         (requireContext().applicationContext as XtraApp).xtraModule.predictionLiveUpdateManager.untrack()
                     } else {
-                        (requireContext().applicationContext as XtraApp).xtraModule.dropsLiveUpdateManager.untrack()
+                        (requireContext().applicationContext as XtraApp).xtraModule.dropsLiveUpdateManager.untrack(rememberDismissed = false)
                     }
                 }
                 true

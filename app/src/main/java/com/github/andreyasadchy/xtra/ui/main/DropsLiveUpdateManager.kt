@@ -55,6 +55,7 @@ class DropsLiveUpdateManager(
     private val _trackedDropId = MutableStateFlow(snapshot?.dropId)
     val trackedDropId = _trackedDropId.asStateFlow()
     private var lastFinishedDropId: String? = preferences.getString(C.DROPS_LIVE_UPDATE_RESULT_ID, null)
+    private var dismissedDropIds: Set<String> = preferences.getStringSet(C.DROPS_LIVE_UPDATE_DISMISSED_IDS, null)?.toSet().orEmpty()
 
     init {
         if (snapshot != null && preferences.getBoolean(C.DROPS_TRACKING_ENABLED, true)) {
@@ -67,9 +68,14 @@ class DropsLiveUpdateManager(
         }
     }
 
-    fun track(drop: TwitchDrop) {
+    fun track(drop: TwitchDrop, fromAutoTrack: Boolean = false) {
         if (!preferences.getBoolean(C.DROPS_TRACKING_ENABLED, true)) return
         val id = drop.id.takeIf(String::isNotBlank) ?: return
+        if (!fromAutoTrack && id in dismissedDropIds) {
+            val updated = dismissedDropIds - id
+            dismissedDropIds = updated
+            preferences.edit { putStringSet(C.DROPS_LIVE_UPDATE_DISMISSED_IDS, updated) }
+        }
         val campaignId = drop.campaignId?.takeIf(String::isNotBlank) ?: id
         if (snapshot?.dropId != id) {
             artworkJob?.cancel()
@@ -125,7 +131,7 @@ class DropsLiveUpdateManager(
         if (!preferences.getBoolean(C.DROPS_TRACKING_ENABLED, true)) return
         val trackedId = snapshot?.dropId
         if (trackedId != null) {
-            drops.firstOrNull { it.id == trackedId }?.let(::track)
+            drops.firstOrNull { it.id == trackedId }?.let { track(it, fromAutoTrack = true) }
         } else if (preferences.getBoolean(C.DROPS_AUTO_TRACK_ACTIVE, false)) {
             val now = System.currentTimeMillis()
             val candidate = drops
@@ -142,6 +148,7 @@ class DropsLiveUpdateManager(
                         nowMs = now,
                         hasPreconditionsMet = drop.hasPreconditionsMet,
                         isAccountConnected = drop.isAccountConnected,
+                        isDismissed = drop.id in dismissedDropIds,
                     )
                 }
                 .sortedWith(
@@ -150,11 +157,17 @@ class DropsLiveUpdateManager(
                         .thenBy { it.requiredMinutesWatched },
                 )
                 .firstOrNull()
-            candidate?.let(::track)
+            candidate?.let { track(it, fromAutoTrack = true) }
         }
     }
 
-    fun untrack() {
+    fun untrack(rememberDismissed: Boolean = true) {
+        val currentId = snapshot?.dropId
+        if (rememberDismissed && !currentId.isNullOrBlank()) {
+            val updated = (dismissedDropIds + currentId).toList().takeLast(MAX_DISMISSED_IDS).toSet()
+            dismissedDropIds = updated
+            preferences.edit { putStringSet(C.DROPS_LIVE_UPDATE_DISMISSED_IDS, updated) }
+        }
         snapshot = null
         _trackedDropId.value = null
         lastFinishedDropId = null
@@ -431,5 +444,6 @@ class DropsLiveUpdateManager(
         const val NOTIFICATION_ID = 6201
         const val RESULT_NOTIFICATION_ID = 6202
         const val CLEANUP_GRACE_MS = 5 * 60_000L
+        const val MAX_DISMISSED_IDS = 50
     }
 }

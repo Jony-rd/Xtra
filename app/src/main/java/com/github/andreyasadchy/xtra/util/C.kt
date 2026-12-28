@@ -568,6 +568,7 @@ object C {
     const val PREDICTION_LIVE_UPDATE_RESULT_ID = "prediction_live_update_result_id"
     const val DROPS_LIVE_UPDATE_SNAPSHOT = "drops_live_update_snapshot"
     const val DROPS_LIVE_UPDATE_RESULT_ID = "drops_live_update_result_id"
+    const val DROPS_LIVE_UPDATE_DISMISSED_IDS = "drops_live_update_dismissed_ids"
     const val NETWORK_LIBRARY = "network_library"
     const val DIAGNOSTICS_ENABLED = "diagnostics_enabled"
     const val DIAGNOSTICS_ACCOUNT_CONTEXT_ENABLED = "diagnostics_account_context_enabled"
