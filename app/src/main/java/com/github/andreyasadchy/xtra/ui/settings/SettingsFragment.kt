@@ -1207,6 +1207,14 @@ class SettingsFragment : MaterialPreferenceFragment() {
                 true
             }
         }
+        if (settingsScreen == SCREEN_DROPS_LIVE_UPDATES) {
+            findPreference<SwitchPreferenceCompat>(C.DROPS_AUTO_TRACK_ACTIVE)?.setOnPreferenceChangeListener { _, value ->
+                if (value as Boolean) {
+                    (requireContext().applicationContext as XtraApp).xtraModule.dropsLiveUpdateManager.resumeAutoTrack()
+                }
+                true
+            }
+        }
         findPreference<Preference>("live_update_status")?.apply {
             summary = getString(
                 when {

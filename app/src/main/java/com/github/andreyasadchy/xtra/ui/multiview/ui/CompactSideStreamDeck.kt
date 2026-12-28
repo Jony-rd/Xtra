@@ -125,12 +125,24 @@ internal object CompactSideStreamDeck {
         // The 7-button vertical rail hangs OUTSIDE that 40% block on the inner edge.
         val railWidthPx = dp(40)
         val railGapPx = dp(4)
-        val mainWidthPx = (hostWidth * 0.405f).roundToInt()
-            .coerceIn(dp(316), dp(460))
-            .coerceAtMost((hostWidth * 0.43f).roundToInt().coerceAtLeast(dp(290)))
+        val initialStreamCount = stateProvider().streams.size
+        fun targetMainWidthPx(count: Int): Int = if (count <= 2) {
+            (hostWidth * 0.31f).roundToInt()
+                .coerceIn(dp(260), dp(340))
+                .coerceAtMost((hostWidth * 0.35f).roundToInt().coerceAtLeast(dp(240)))
+        } else {
+            (hostWidth * 0.405f).roundToInt()
+                .coerceIn(dp(316), dp(460))
+                .coerceAtMost((hostWidth * 0.43f).roundToInt().coerceAtLeast(dp(290)))
+        }
+        fun targetHeightPx(count: Int): Int = if (count <= 1) {
+            (hostHeight * 0.72f).roundToInt().coerceAtLeast(dp(250))
+        } else {
+            (hostHeight * 0.96f).roundToInt().coerceAtLeast(dp(300))
+        }
+        val mainWidthPx = targetMainWidthPx(initialStreamCount)
         val widthPx = (mainWidthPx + railWidthPx + railGapPx).coerceAtMost(hostWidth)
-        val heightPx = (hostHeight * 0.96f).roundToInt()
-            .coerceAtLeast(dp(300))
+        val heightPx = targetHeightPx(initialStreamCount)
 
         val autoLabel = context.getString(R.string.multiview_quality_auto)
         val healthDotUpdaters = mutableMapOf<String, (MultiviewLiveHealth?) -> Unit>()
@@ -572,12 +584,12 @@ internal object CompactSideStreamDeck {
                 marginEnd = dp(2)
             }
         }
-        val allMinus = makeStepButton("−", voltColor, 34, ViewGroup.LayoutParams.MATCH_PARENT, 14f) {
+        val allMinus = makeStepButton("−", voltColor, 36, ViewGroup.LayoutParams.MATCH_PARENT, 18f) {
             applyMasterVol(allSlider.getVolume() - VOL_STEP)
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3)
         }
-        val allPlus = makeStepButton("+", voltColor, 34, ViewGroup.LayoutParams.MATCH_PARENT, 14f) {
+        val allPlus = makeStepButton("+", voltColor, 36, ViewGroup.LayoutParams.MATCH_PARENT, 18f) {
             applyMasterVol(allSlider.getVolume() + VOL_STEP)
         }
         updateMasterAudioFn = { vol, updateSlider ->
@@ -738,12 +750,12 @@ internal object CompactSideStreamDeck {
                     marginEnd = dp(2)
                 }
             }
-            val bMinus = makeStepButton("−", goldColor, 34, ViewGroup.LayoutParams.MATCH_PARENT, 14f) {
+            val bMinus = makeStepButton("−", goldColor, 36, ViewGroup.LayoutParams.MATCH_PARENT, 18f) {
                 applyBrightness(currentBrightness - BRIGHTNESS_STEP)
             }.apply {
                 (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3)
             }
-            val bPlus = makeStepButton("+", goldColor, 34, ViewGroup.LayoutParams.MATCH_PARENT, 14f) {
+            val bPlus = makeStepButton("+", goldColor, 36, ViewGroup.LayoutParams.MATCH_PARENT, 18f) {
                 applyBrightness(currentBrightness + BRIGHTNESS_STEP)
             }
             brightCard.addView(sunView)
@@ -843,10 +855,10 @@ internal object CompactSideStreamDeck {
             audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
             syncSysUi()
         }
-        val sysMinus = makeStepButton("−", cyanColor, 34, ViewGroup.LayoutParams.MATCH_PARENT, 14f) { stepSysVolume(-1) }.apply {
+        val sysMinus = makeStepButton("−", cyanColor, 36, ViewGroup.LayoutParams.MATCH_PARENT, 18f) { stepSysVolume(-1) }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3)
         }
-        val sysPlus = makeStepButton("+", cyanColor, 34, ViewGroup.LayoutParams.MATCH_PARENT, 14f) { stepSysVolume(+1) }
+        val sysPlus = makeStepButton("+", cyanColor, 36, ViewGroup.LayoutParams.MATCH_PARENT, 18f) { stepSysVolume(+1) }
         syncSysUi()
         sysCard.addView(sysIcon)
         sysCard.addView(sysLabel)
@@ -897,8 +909,26 @@ internal object CompactSideStreamDeck {
             val playback = playbackProvider()
             val healthMap = runCatching { healthProvider() }.getOrDefault(emptyMap())
 
-            // Arrange into rows of 2 (1 row for 1-2 streams, 2 rows for 3-4 streams).
-            val rows = streams.chunked(2)
+            // Use 1 narrower full-width stacked column for 1-2 streams, 2x2 grid for 3-4 streams.
+            val newMainW = targetMainWidthPx(streams.size)
+            val newTotalW = (newMainW + railWidthPx + railGapPx).coerceAtMost(hostWidth)
+            val newH = targetHeightPx(streams.size)
+            (mainCol.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                if (lp.width != newMainW) {
+                    lp.width = newMainW
+                    mainCol.layoutParams = lp
+                }
+            }
+            chassis.layoutParams?.let { lp ->
+                if (lp.width != newTotalW || lp.height != newH) {
+                    lp.width = newTotalW
+                    lp.height = newH
+                    chassis.layoutParams = lp
+                }
+            }
+            val columns = if (streams.size <= 2) 1 else 2
+            val isWideCard = columns == 1
+            val rows = streams.chunked(columns)
             rows.forEachIndexed { rowIdx, rowStreams ->
                 val row = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -913,7 +943,7 @@ internal object CompactSideStreamDeck {
                     }
                 }
                 rowStreams.forEachIndexed { colIdx, stream ->
-                    val index = rowIdx * 2 + colIdx
+                    val index = rowIdx * columns + colIdx
                     val id = MultiviewSessionReducer.stableIdentity(stream) ?: return@forEachIndexed
                     val seedKey = stream.channelLogin?.takeIf { it.isNotBlank() }
                         ?: stream.channelName?.takeIf { it.isNotBlank() }
@@ -927,6 +957,7 @@ internal object CompactSideStreamDeck {
                         context = context,
                         dp = ::dp,
                         index = index,
+                        isWideCard = isWideCard,
                         stream = stream,
                         identity = id,
                         autoLabel = autoLabel,
@@ -1036,6 +1067,7 @@ internal object CompactSideStreamDeck {
         context: Context,
         dp: (Int) -> Int,
         index: Int,
+        isWideCard: Boolean,
         stream: Stream,
         identity: String,
         autoLabel: String,
@@ -1350,14 +1382,15 @@ internal object CompactSideStreamDeck {
                 0.86f,
             ).apply { bottomMargin = dp(3) }
         }
-        val minusBtn = makeStepButton("−", palette.primary, 0, ViewGroup.LayoutParams.MATCH_PARENT, 16f) {
+        val stepTextSize = if (isWideCard) 24f else 20f
+        val minusBtn = makeStepButton("−", palette.primary, 0, ViewGroup.LayoutParams.MATCH_PARENT, stepTextSize) {
             val next = (currentVol - VOL_STEP).coerceIn(0f, 1f)
             viewModel.setAudioVolume(identity, next)
             syncVolUi(next)
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3)
         }
-        val plusBtn = makeStepButton("+", palette.primary, 0, ViewGroup.LayoutParams.MATCH_PARENT, 16f) {
+        val plusBtn = makeStepButton("+", palette.primary, 0, ViewGroup.LayoutParams.MATCH_PARENT, stepTextSize) {
             val next = (currentVol + VOL_STEP).coerceIn(0f, 1f)
             viewModel.setAudioVolume(identity, next)
             syncVolUi(next)
@@ -1408,7 +1441,7 @@ internal object CompactSideStreamDeck {
         (listOf<String?>(null) + STANDARD_QUALITIES).forEachIndexed { qIdx, qVal ->
             val pill = TextView(context).apply {
                 text = shortQualityLabel(qVal, autoLabel)
-                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 8.8f)
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, if (isWideCard) 11f else 9.2f)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 includeFontPadding = false

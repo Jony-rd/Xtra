@@ -45,6 +45,7 @@ class DropsLiveUpdateManager(
     private val scope: CoroutineScope,
     private val json: Json,
 ) {
+    private val lock = Any()
     private val preferences = context.prefs()
     private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     private var artworkJob: Job? = null
@@ -56,118 +57,173 @@ class DropsLiveUpdateManager(
     val trackedDropId = _trackedDropId.asStateFlow()
     private var lastFinishedDropId: String? = preferences.getString(C.DROPS_LIVE_UPDATE_RESULT_ID, null)
     private var dismissedDropIds: Set<String> = preferences.getStringSet(C.DROPS_LIVE_UPDATE_DISMISSED_IDS, null)?.toSet().orEmpty()
+    private var dismissedCampaignIds: Set<String> = preferences.getStringSet(C.DROPS_LIVE_UPDATE_DISMISSED_CAMPAIGNS, null)?.toSet().orEmpty()
+    private var autoTrackPaused: Boolean = preferences.getBoolean(C.DROPS_AUTO_TRACK_PAUSED, false)
 
     init {
-        if (snapshot != null && preferences.getBoolean(C.DROPS_TRACKING_ENABLED, true)) {
-            val saved = snapshot!!
-            if (LiveUpdateLogic.dropIsActive(saved) || saved.state == LiveUpdateLogic.DROP_PAUSED) {
-                postSnapshot()
+        synchronized(lock) {
+            val saved = snapshot
+            if (saved != null && preferences.getBoolean(C.DROPS_TRACKING_ENABLED, true)) {
+                val isDismissed = saved.dropId in dismissedDropIds || saved.campaignId in dismissedCampaignIds
+                if (isDismissed || autoTrackPaused) {
+                    clearStateAndCancel(rememberDismissed = false, explicitDropId = null, explicitCampaignId = null)
+                } else if (LiveUpdateLogic.dropIsActive(saved) || saved.state == LiveUpdateLogic.DROP_PAUSED) {
+                    postSnapshot()
+                } else {
+                    finishLocked()
+                }
             } else {
-                finish()
+                cancelAllDropNotifications()
             }
         }
     }
 
     fun track(drop: TwitchDrop, fromAutoTrack: Boolean = false) {
-        if (!preferences.getBoolean(C.DROPS_TRACKING_ENABLED, true)) return
-        val id = drop.id.takeIf(String::isNotBlank) ?: return
-        if (!fromAutoTrack && id in dismissedDropIds) {
-            val updated = dismissedDropIds - id
-            dismissedDropIds = updated
-            preferences.edit { putStringSet(C.DROPS_LIVE_UPDATE_DISMISSED_IDS, updated) }
-        }
-        val campaignId = drop.campaignId?.takeIf(String::isNotBlank) ?: id
-        if (snapshot?.dropId != id) {
-            artworkJob?.cancel()
-            artworkJob = null
-            lastFinishedDropId = null
-            artworkKey = null
-            cachedArtwork = null
-            cachedPalette = null
-            preferences.edit { remove(C.DROPS_LIVE_UPDATE_RESULT_ID) }
-        }
-        val expiresAtMs = (drop.dropEndTime ?: drop.campaignEndTime)?.let { value ->
-            runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
-        }
-        val now = System.currentTimeMillis()
-        val resolvedState = LiveUpdateLogic.resolveDropState(
-            isClaimed = drop.isClaimed,
-            currentMinutes = drop.displayedCurrentMinutesWatched,
-            requiredMinutes = drop.requiredMinutesWatched,
-            expiresAtMs = expiresAtMs,
-            nowMs = now,
-            hasPreconditionsMet = drop.hasPreconditionsMet,
-            isAccountConnected = drop.isAccountConnected,
-        )
-        snapshot = DropsLiveUpdateSnapshot(
-            dropId = id,
-            campaignId = campaignId,
-            campaignName = drop.campaignName.orEmpty(),
-            gameName = drop.gameName.orEmpty(),
-            rewardName = drop.displayRewardName.orEmpty().ifBlank { drop.gameName.orEmpty().ifBlank { "Drop" } },
-            currentMinutes = drop.displayedCurrentMinutesWatched,
-            requiredMinutes = drop.requiredMinutesWatched,
-            claimed = drop.isClaimed,
-            state = resolvedState,
-            expiresAtMs = expiresAtMs,
-            imageUrl = drop.imageUrl,
-            updatedAtMs = now,
-        )
-        _trackedDropId.value = snapshot?.dropId
-        saveSnapshot()
-        when (resolvedState) {
-            LiveUpdateLogic.DROP_COMPLETED, LiveUpdateLogic.DROP_EXPIRED -> finish()
-            else -> postSnapshot(largeIcon = cachedArtwork, palette = cachedPalette)
+        synchronized(lock) {
+            if (!preferences.getBoolean(C.DROPS_TRACKING_ENABLED, true)) return
+            val id = drop.id.takeIf(String::isNotBlank) ?: return
+            val campaignId = drop.campaignId?.takeIf(String::isNotBlank) ?: id
+            if (fromAutoTrack) {
+                if (autoTrackPaused || id in dismissedDropIds || campaignId in dismissedCampaignIds) {
+                    return
+                }
+            } else {
+                autoTrackPaused = false
+                val updatedDrops = dismissedDropIds - id
+                val updatedCampaigns = dismissedCampaignIds - campaignId
+                dismissedDropIds = updatedDrops
+                dismissedCampaignIds = updatedCampaigns
+                preferences.edit(commit = true) {
+                    putBoolean(C.DROPS_AUTO_TRACK_PAUSED, false)
+                    putStringSet(C.DROPS_LIVE_UPDATE_DISMISSED_IDS, updatedDrops)
+                    putStringSet(C.DROPS_LIVE_UPDATE_DISMISSED_CAMPAIGNS, updatedCampaigns)
+                }
+            }
+            if (snapshot?.dropId != id) {
+                artworkJob?.cancel()
+                artworkJob = null
+                lastFinishedDropId = null
+                artworkKey = null
+                cachedArtwork = null
+                cachedPalette = null
+                preferences.edit(commit = true) { remove(C.DROPS_LIVE_UPDATE_RESULT_ID) }
+            }
+            val expiresAtMs = (drop.dropEndTime ?: drop.campaignEndTime)?.let { value ->
+                runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
+            }
+            val now = System.currentTimeMillis()
+            val resolvedState = LiveUpdateLogic.resolveDropState(
+                isClaimed = drop.isClaimed,
+                currentMinutes = drop.displayedCurrentMinutesWatched,
+                requiredMinutes = drop.requiredMinutesWatched,
+                expiresAtMs = expiresAtMs,
+                nowMs = now,
+                hasPreconditionsMet = drop.hasPreconditionsMet,
+                isAccountConnected = drop.isAccountConnected,
+            )
+            snapshot = DropsLiveUpdateSnapshot(
+                dropId = id,
+                campaignId = campaignId,
+                campaignName = drop.campaignName.orEmpty(),
+                gameName = drop.gameName.orEmpty(),
+                rewardName = drop.displayRewardName.orEmpty().ifBlank { drop.gameName.orEmpty().ifBlank { "Drop" } },
+                currentMinutes = drop.displayedCurrentMinutesWatched,
+                requiredMinutes = drop.requiredMinutesWatched,
+                claimed = drop.isClaimed,
+                state = resolvedState,
+                expiresAtMs = expiresAtMs,
+                imageUrl = drop.imageUrl,
+                updatedAtMs = now,
+            )
+            _trackedDropId.value = snapshot?.dropId
+            saveSnapshot()
+            when (resolvedState) {
+                LiveUpdateLogic.DROP_COMPLETED, LiveUpdateLogic.DROP_EXPIRED -> finishLocked()
+                else -> postSnapshot(largeIcon = cachedArtwork, palette = cachedPalette)
+            }
         }
     }
 
-    fun isTracking(dropId: String): Boolean = snapshot?.dropId == dropId
+    fun isTracking(dropId: String): Boolean = synchronized(lock) { snapshot?.dropId == dropId }
 
     fun toggle(drop: TwitchDrop) {
-        if (isTracking(drop.id)) untrack() else track(drop)
+        if (isTracking(drop.id)) {
+            untrack(
+                rememberDismissed = true,
+                explicitDropId = drop.id,
+                explicitCampaignId = drop.campaignId,
+            )
+        } else {
+            track(drop, fromAutoTrack = false)
+        }
+    }
+
+    fun resumeAutoTrack() {
+        synchronized(lock) {
+            autoTrackPaused = false
+            preferences.edit(commit = true) { putBoolean(C.DROPS_AUTO_TRACK_PAUSED, false) }
+        }
     }
 
     fun update(drops: List<TwitchDrop>) {
-        if (!preferences.getBoolean(C.DROPS_TRACKING_ENABLED, true)) return
-        val trackedId = snapshot?.dropId
-        if (trackedId != null) {
-            drops.firstOrNull { it.id == trackedId }?.let { track(it, fromAutoTrack = true) }
-        } else if (preferences.getBoolean(C.DROPS_AUTO_TRACK_ACTIVE, false)) {
-            val now = System.currentTimeMillis()
-            val candidate = drops
-                .filter { drop ->
-                    val expiresAtMs = (drop.dropEndTime ?: drop.campaignEndTime)?.let { value ->
-                        runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
-                    }
-                    LiveUpdateLogic.dropIsEligibleForAutoTrack(
-                        isClaimed = drop.isClaimed,
-                        sessionOnly = drop.sessionOnly,
-                        currentMinutes = drop.displayedCurrentMinutesWatched,
-                        requiredMinutes = drop.requiredMinutesWatched,
-                        expiresAtMs = expiresAtMs,
-                        nowMs = now,
-                        hasPreconditionsMet = drop.hasPreconditionsMet,
-                        isAccountConnected = drop.isAccountConnected,
-                        isDismissed = drop.id in dismissedDropIds,
-                    )
+        synchronized(lock) {
+            if (!preferences.getBoolean(C.DROPS_TRACKING_ENABLED, true)) return
+            val trackedId = snapshot?.dropId
+            if (trackedId != null) {
+                val trackedCampaignId = snapshot?.campaignId
+                if (autoTrackPaused || trackedId in dismissedDropIds || (!trackedCampaignId.isNullOrBlank() && trackedCampaignId in dismissedCampaignIds)) {
+                    clearStateAndCancel(rememberDismissed = false, explicitDropId = null, explicitCampaignId = null)
+                    return
                 }
-                .sortedWith(
-                    compareByDescending<TwitchDrop> { it.displayedCurrentMinutesWatched > 0 }
-                        .thenByDescending { it.progressPercent }
-                        .thenBy { it.requiredMinutesWatched },
-                )
-                .firstOrNull()
-            candidate?.let { track(it, fromAutoTrack = true) }
+                drops.firstOrNull { it.id == trackedId }?.let { track(it, fromAutoTrack = true) }
+            } else if (!autoTrackPaused && preferences.getBoolean(C.DROPS_AUTO_TRACK_ACTIVE, false)) {
+                val now = System.currentTimeMillis()
+                val candidate = drops
+                    .filter { drop ->
+                        val campaignId = drop.campaignId?.takeIf(String::isNotBlank) ?: drop.id
+                        val expiresAtMs = (drop.dropEndTime ?: drop.campaignEndTime)?.let { value ->
+                            runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
+                        }
+                        LiveUpdateLogic.dropIsEligibleForAutoTrack(
+                            isClaimed = drop.isClaimed,
+                            sessionOnly = drop.sessionOnly,
+                            currentMinutes = drop.displayedCurrentMinutesWatched,
+                            requiredMinutes = drop.requiredMinutesWatched,
+                            expiresAtMs = expiresAtMs,
+                            nowMs = now,
+                            hasPreconditionsMet = drop.hasPreconditionsMet,
+                            isAccountConnected = drop.isAccountConnected,
+                            isDismissed = drop.id in dismissedDropIds || campaignId in dismissedCampaignIds,
+                        )
+                    }
+                    .sortedWith(
+                        compareByDescending<TwitchDrop> { it.displayedCurrentMinutesWatched > 0 }
+                            .thenByDescending { it.progressPercent }
+                            .thenBy { it.requiredMinutesWatched },
+                    )
+                    .firstOrNull()
+                candidate?.let { track(it, fromAutoTrack = true) }
+            }
         }
     }
 
-    fun untrack(rememberDismissed: Boolean = true) {
-        val currentId = snapshot?.dropId
-        if (rememberDismissed && !currentId.isNullOrBlank()) {
-            val updated = (dismissedDropIds + currentId).toList().takeLast(MAX_DISMISSED_IDS).toSet()
-            dismissedDropIds = updated
-            preferences.edit { putStringSet(C.DROPS_LIVE_UPDATE_DISMISSED_IDS, updated) }
+    fun untrack(
+        rememberDismissed: Boolean = true,
+        explicitDropId: String? = null,
+        explicitCampaignId: String? = null,
+    ) {
+        synchronized(lock) {
+            clearStateAndCancel(rememberDismissed, explicitDropId, explicitCampaignId)
         }
+    }
+
+    private fun clearStateAndCancel(
+        rememberDismissed: Boolean,
+        explicitDropId: String?,
+        explicitCampaignId: String?,
+    ) {
+        val targetDropId = explicitDropId?.takeIf(String::isNotBlank) ?: snapshot?.dropId
+        val targetCampaignId = explicitCampaignId?.takeIf(String::isNotBlank) ?: snapshot?.campaignId
         snapshot = null
         _trackedDropId.value = null
         lastFinishedDropId = null
@@ -176,14 +232,47 @@ class DropsLiveUpdateManager(
         artworkKey = null
         cachedArtwork = null
         cachedPalette = null
-        preferences.edit {
+        preferences.edit(commit = true) {
             remove(C.DROPS_LIVE_UPDATE_SNAPSHOT)
             remove(C.DROPS_LIVE_UPDATE_RESULT_ID)
+            if (rememberDismissed) {
+                autoTrackPaused = true
+                putBoolean(C.DROPS_AUTO_TRACK_PAUSED, true)
+                if (!targetDropId.isNullOrBlank()) {
+                    val updatedDrops = (dismissedDropIds + targetDropId).toList().takeLast(MAX_DISMISSED_IDS).toSet()
+                    dismissedDropIds = updatedDrops
+                    putStringSet(C.DROPS_LIVE_UPDATE_DISMISSED_IDS, updatedDrops)
+                }
+                if (!targetCampaignId.isNullOrBlank()) {
+                    val updatedCampaigns = (dismissedCampaignIds + targetCampaignId).toList().takeLast(MAX_DISMISSED_IDS).toSet()
+                    dismissedCampaignIds = updatedCampaigns
+                    putStringSet(C.DROPS_LIVE_UPDATE_DISMISSED_CAMPAIGNS, updatedCampaigns)
+                }
+            }
         }
-        notificationManager.cancel(LiveUpdateLogic.DROPS_TAG, NOTIFICATION_ID)
+        cancelAllDropNotifications()
     }
 
-    private fun finish() {
+    private fun cancelAllDropNotifications() {
+        runCatching {
+            notificationManager.cancel(LiveUpdateLogic.DROPS_TAG, NOTIFICATION_ID)
+            notificationManager.cancel(LiveUpdateLogic.DROPS_RESULT_TAG, RESULT_NOTIFICATION_ID)
+            notificationManager.cancel(NOTIFICATION_ID)
+            notificationManager.cancel(RESULT_NOTIFICATION_ID)
+            notificationManager.activeNotifications.forEach { sbn ->
+                if (sbn.tag == LiveUpdateLogic.DROPS_TAG ||
+                    sbn.tag == LiveUpdateLogic.DROPS_RESULT_TAG ||
+                    sbn.id == NOTIFICATION_ID ||
+                    sbn.id == RESULT_NOTIFICATION_ID
+                ) {
+                    if (sbn.tag != null) notificationManager.cancel(sbn.tag, sbn.id)
+                    else notificationManager.cancel(sbn.id)
+                }
+            }
+        }
+    }
+
+    private fun finishLocked() {
         artworkJob?.cancel()
         artworkJob = null
         artworkKey = null
@@ -194,14 +283,14 @@ class DropsLiveUpdateManager(
         val alreadyNotified = lastFinishedDropId == current.dropId
         if (!alreadyNotified) {
             lastFinishedDropId = current.dropId
-            preferences.edit { putString(C.DROPS_LIVE_UPDATE_RESULT_ID, current.dropId) }
+            preferences.edit(commit = true) { putString(C.DROPS_LIVE_UPDATE_RESULT_ID, current.dropId) }
             if (preferences.getBoolean(C.DROPS_NOTIFY_COMPLETED, true)) {
                 postResult(current)
             }
         }
         snapshot = null
         _trackedDropId.value = null
-        preferences.edit { remove(C.DROPS_LIVE_UPDATE_SNAPSHOT) }
+        preferences.edit(commit = true) { remove(C.DROPS_LIVE_UPDATE_SNAPSHOT) }
     }
 
     private fun postSnapshot(
@@ -211,6 +300,10 @@ class DropsLiveUpdateManager(
     ) {
         current ?: return
         if (!canPost() || !preferences.getBoolean(C.DROPS_TRACKING_ENABLED, true)) return
+        if (autoTrackPaused || current.dropId in dismissedDropIds || current.campaignId in dismissedCampaignIds) {
+            cancelAllDropNotifications()
+            return
+        }
         ensureChannels()
         val percent = LiveUpdateLogic.dropPercent(current.currentMinutes, current.requiredMinutes)
         val title = context.getString(R.string.drops_live_update_title, current.rewardName)
@@ -272,7 +365,7 @@ class DropsLiveUpdateManager(
             .setOnlyAlertOnce(true)
             .setContentIntent(openIntent(current))
             .addExtras(extras)
-            .addAction(untrackAction())
+            .addAction(untrackAction(current))
             .requestPromotedOngoingIfAllowed(
                 Build.VERSION.SDK_INT,
                 preferences.getBoolean(C.DROPS_REQUEST_PROMOTED, true),
@@ -306,11 +399,14 @@ class DropsLiveUpdateManager(
                 )
             }.getOrNull()
             withContext(Dispatchers.Main.immediate) {
-                val latest = snapshot?.takeIf { it.dropId == current.dropId && it.imageUrl == current.imageUrl } ?: return@withContext
-                artworkKey = key
-                cachedArtwork = bitmap
-                cachedPalette = palette
-                postSnapshot(latest, bitmap, palette)
+                synchronized(lock) {
+                    if (autoTrackPaused) return@withContext
+                    val latest = snapshot?.takeIf { it.dropId == current.dropId && it.imageUrl == current.imageUrl } ?: return@withContext
+                    artworkKey = key
+                    cachedArtwork = bitmap
+                    cachedPalette = palette
+                    postSnapshot(latest, bitmap, palette)
+                }
             }
         }
     }
@@ -376,13 +472,17 @@ class DropsLiveUpdateManager(
         openIntent(current, findStreams = true),
     ).build()
 
-    private fun untrackAction(): NotificationCompat.Action = NotificationCompat.Action.Builder(
+    private fun untrackAction(current: DropsLiveUpdateSnapshot): NotificationCompat.Action = NotificationCompat.Action.Builder(
         R.drawable.ic_drops,
         context.getString(R.string.live_update_unpin),
         PendingIntent.getBroadcast(
             context,
             4201,
-            Intent(context, LiveUpdateActionReceiver::class.java).setAction(LiveUpdateActionReceiver.ACTION_UNPIN_DROPS),
+            Intent(context, LiveUpdateActionReceiver::class.java).apply {
+                action = LiveUpdateActionReceiver.ACTION_UNPIN_DROPS
+                putExtra(LiveUpdateActionReceiver.EXTRA_DROP_ID, current.dropId)
+                putExtra(LiveUpdateActionReceiver.EXTRA_CAMPAIGN_ID, current.campaignId)
+            },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         ),
     ).build()
@@ -432,7 +532,9 @@ class DropsLiveUpdateManager(
         else -> context.getString(R.string.drops_live_update_percent_chip, percent)
     }
 
-    private fun saveSnapshot() = preferences.edit { putString(C.DROPS_LIVE_UPDATE_SNAPSHOT, json.encodeToString(snapshot)) }
+    private fun saveSnapshot() = preferences.edit(commit = true) {
+        putString(C.DROPS_LIVE_UPDATE_SNAPSHOT, json.encodeToString(snapshot))
+    }
 
     private fun loadSnapshot(): DropsLiveUpdateSnapshot? = preferences.getString(C.DROPS_LIVE_UPDATE_SNAPSHOT, null)
         ?.let { runCatching { json.decodeFromString<DropsLiveUpdateSnapshot>(it) }.getOrNull() }
