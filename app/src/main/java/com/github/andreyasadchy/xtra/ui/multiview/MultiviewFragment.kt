@@ -1092,7 +1092,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         revealControls()
     }
 
-    private fun showAddStreamSheet() {
+    private fun showAddStreamSheet(side: String = AddMultiviewStreamsSheet.SIDE_CENTER) {
         if (childFragmentManager.findFragmentByTag(AddMultiviewStreamsSheet.TAG) != null) return
         MultiviewStreamDeckDialog.dismiss()
         val freeSlots = MAX_STREAMS - latestState.streams.size
@@ -1102,7 +1102,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         }
         revealControls()
         lockControls()
-        AddMultiviewStreamsSheet.newInstance(latestState.identities, freeSlots)
+        AddMultiviewStreamsSheet.newInstance(latestState.identities, freeSlots, side)
             .show(childFragmentManager, AddMultiviewStreamsSheet.TAG)
     }
 
@@ -1202,6 +1202,14 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             },
             onSetBrightness = { value ->
                 activity?.window?.let { swipeBrightnessViewModel.setBrightness(it, value) }
+            },
+            onAddStream = {
+                val side = when (resolvedSide) {
+                    StreamDeckKnobSide.LEFT -> AddMultiviewStreamsSheet.SIDE_LEFT
+                    StreamDeckKnobSide.RIGHT -> AddMultiviewStreamsSheet.SIDE_RIGHT
+                    StreamDeckKnobSide.NONE -> AddMultiviewStreamsSheet.SIDE_CENTER
+                }
+                showAddStreamSheet(side)
             },
         )
     }

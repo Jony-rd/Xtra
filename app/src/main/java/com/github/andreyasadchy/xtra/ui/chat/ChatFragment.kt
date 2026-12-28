@@ -335,6 +335,8 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
     private var spamStripTileSizePx = 0
     private var spamStripGapPx = 0
     private var spamEmoteSeeded = false
+    private var lastSpamEmoteTapName: String? = null
+    private var lastSpamEmoteTapElapsedMs = 0L
     private var userRecommendationAdapter: ChatUserRecommendationAdapter? = null
     private var commandRecommendationAdapter: ChatCommandSuggestionAdapter? = null
     private var emoteAutocompleteEnabled = true
@@ -4463,11 +4465,22 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
             chatIdentityPopup?.isShowing != true
     }
 
-    /** Sends the emote at once, or adds it to the box when sending is not possible right now. */
+    /** Requires a double-tap on the same emote to send at once (prevents accidental sends). */
     private fun onSpamEmoteClick(emote: SpamEmoteTracker.SpamEmote) {
         val currentBinding = _binding ?: return
+        val now = SystemClock.elapsedRealtime()
         spamStripTouchActive = false
-        spamStripHoldUntilElapsedMs = SystemClock.elapsedRealtime() + SPAM_STRIP_INTERACTION_HOLD_MS
+        spamStripHoldUntilElapsedMs = now + SPAM_STRIP_INTERACTION_HOLD_MS.coerceAtLeast(SPAM_EMOTE_DOUBLE_TAP_WINDOW_MS)
+        val isDoubleTap = lastSpamEmoteTapName == emote.name &&
+            (now - lastSpamEmoteTapElapsedMs) in 0L..SPAM_EMOTE_DOUBLE_TAP_WINDOW_MS
+        if (!isDoubleTap) {
+            lastSpamEmoteTapName = emote.name
+            lastSpamEmoteTapElapsedMs = now
+            currentBinding.spamEmoteStrip.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+            return
+        }
+        lastSpamEmoteTapName = null
+        lastSpamEmoteTapElapsedMs = 0L
         val blocked = !messagingEnabled || anonymousModeActive || composerSubmissionInProgress ||
                 moderatorActionInFlight || composerOverlayState != null ||
                 currentBinding.editText.text.isNotBlank()
@@ -5036,6 +5049,8 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         spamStripTileSizePx = 0
         spamStripGapPx = 0
         spamEmoteSeeded = false
+        lastSpamEmoteTapName = null
+        lastSpamEmoteTapElapsedMs = 0L
         _binding?.editText?.onPrepareDropDown = null
         _binding?.commandRecommendationStrip?.adapter = null
         commandRecommendationAdapter?.submitList(emptyList())
@@ -5241,6 +5256,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         private const val KEY_DROP_CALLOUT_MINIMIZED = "dropCalloutMinimized"
         private const val COMPACT_OVERLAY_VIEWPORT_HEIGHT_DP = 640f
         private const val SPAM_STRIP_INTERACTION_HOLD_MS = 1_000L
+        private const val SPAM_EMOTE_DOUBLE_TAP_WINDOW_MS = 1_200L
         private const val KEY_V2_FOLLOW_MODE = "chatV2FollowMode"
         private const val KEY_V2_NEW_MESSAGE_COUNT = "chatV2NewMessageCount"
         private const val KEY_V2_ANCHOR_ID = "chatV2AnchorId"

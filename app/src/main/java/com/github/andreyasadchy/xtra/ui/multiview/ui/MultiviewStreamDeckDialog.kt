@@ -279,6 +279,7 @@ object MultiviewStreamDeckDialog {
         onUnlockControls: () -> Unit,
         onReadBrightness: (() -> Float)? = null,
         onSetBrightness: ((Float) -> Unit)? = null,
+        onAddStream: (() -> Unit)? = null,
     ) {
         if (dismiss()) {
             onUnlockControls()
@@ -434,6 +435,7 @@ object MultiviewStreamDeckDialog {
                     onDismiss = ::cleanupOverlay,
                     onReadBrightness = onReadBrightness,
                     onSetBrightness = onSetBrightness,
+                    onAddStream = onAddStream,
                 )
                 volumeReceiver = sideDeck.volumeReceiver
                 syncSystemVolumeUi = sideDeck.syncSystemVolumeUi

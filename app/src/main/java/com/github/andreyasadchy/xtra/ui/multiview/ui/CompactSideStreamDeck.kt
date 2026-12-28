@@ -8,12 +8,10 @@ import android.content.IntentFilter
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RectF
-import android.graphics.Shader
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -29,6 +27,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -53,22 +52,31 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Ultra-compact ~40%-width zero-scroll landscape side Stream Deck.
+ * Zero-scroll 2x2 landscape Side Stream Deck.
  *
- * Right-docked layout (mirrored on left-docked):
- * - Slim inner vertical rail: close X, SLEEP, MUTE ALL, EQUALIZE, SOLO, CLEAR.
- * - Top section (flush to top): up to 4 side-by-side neon stream pillars (#1-#4, avatar only, no names),
- *   each with top + / - buttons, %, vertical glowing volume slider, 2x2 action icons
- *   (mute, audio-only headphones, expand, remove X), and 6 stacked Auto-160p quality pills.
- * - Bottom section (no title rows): ALL (lime-yellow + Auto-160p quality row),
- *   Brightness (gold-yellow + sun), System (cyan + speaker icon only).
+ * Layout (right-docked; mirrored on left-docked):
+ * - Slim 7-button vertical rail hanging OUTSIDE the 40% main block on the inner edge:
+ *   + ADD, SLEEP, MUTE, EQ, SOLO, CLR, CLOSE. (No duplicate top horizontal row.)
+ * - Main block (~40% width, zero scrolling):
+ *   - Top 2x2 grid of stream cards (no #1-#4 numbers, no drag dots). Each card has:
+ *     1. Ultra-slim 1-line header: draggable circular avatar (with live dot) + name +
+ *        4 mini icons (mute, audio-only headphones, expand, remove X).
+ *     2. Horizontal neon volume slider + %.
+ *     3. Big wide - / + buttons (tap or hold-to-repeat).
+ *     4. Extra-tall full-width quality pills (Auto, 1080, 720, 480, 360, 160).
+ *   - Bottom 3 stacked global bars:
+ *     1. ALL (lime): mute icon + ALL + slider + % + big -/+ AND 6 full-width tall quality pills.
+ *     2. Bright (gold): sun + Bright + slider + % + big -/+.
+ *     3. System (cyan): speaker icon only + System + slider + % + big -/+.
  */
 internal object CompactSideStreamDeck {
+    private const val COLOR_ADD = "#22C55E"
     private const val COLOR_VOLT = "#C2FF00"
     private const val COLOR_GOLD = "#FBBF24"
     private const val COLOR_CYAN = "#00E5FF"
     private const val COLOR_CRIMSON = "#FF2E63"
     private const val COLOR_AMBER = "#FF6B2C"
+    private const val COLOR_PURPLE = "#C084FC"
 
     private const val STEP_HOLD_INITIAL_DELAY_MS = 320L
     private const val STEP_HOLD_REPEAT_MS = 75L
@@ -106,26 +114,43 @@ internal object CompactSideStreamDeck {
         onDismiss: () -> Unit,
         onReadBrightness: (() -> Float)?,
         onSetBrightness: ((Float) -> Unit)?,
+        onAddStream: (() -> Unit)? = null,
     ): BuildResult {
         val density = context.resources.displayMetrics.density
         fun dp(v: Float): Int = (v * density).roundToInt()
         fun dp(v: Int): Int = (v * density).roundToInt()
 
         val isLeft = side == StreamDeckKnobSide.LEFT
-        val widthPx = (hostWidth * 0.405f).roundToInt()
-            .coerceIn(dp(316), dp(420))
+        // Keep the entire 2x2 stream cards + global controls inside ~40% of the screen width.
+        // The 7-button vertical rail hangs OUTSIDE that 40% block on the inner edge.
+        val railWidthPx = dp(40)
+        val railGapPx = dp(4)
+        val mainWidthPx = (hostWidth * 0.405f).roundToInt()
+            .coerceIn(dp(316), dp(460))
             .coerceAtMost((hostWidth * 0.43f).roundToInt().coerceAtLeast(dp(290)))
+        val widthPx = (mainWidthPx + railWidthPx + railGapPx).coerceAtMost(hostWidth)
         val heightPx = (hostHeight * 0.96f).roundToInt()
-            .coerceAtLeast(dp(290))
+            .coerceAtLeast(dp(300))
 
         val autoLabel = context.getString(R.string.multiview_quality_auto)
         val healthDotUpdaters = mutableMapOf<String, (MultiviewLiveHealth?) -> Unit>()
-        val pillarVolumeUpdaters = mutableMapOf<String, (Float) -> Unit>()
-        val pillarPillUpdaters = mutableListOf<() -> Unit>()
+        val cardVolumeUpdaters = mutableMapOf<String, (Float) -> Unit>()
+        val cardPillUpdaters = mutableListOf<() -> Unit>()
+        val cardViews = mutableListOf<Pair<String, View>>()
         var updateMasterAudioFn: ((Float, Boolean) -> Unit)? = null
+        var lastNonZeroMasterVol = 0.7f
 
-        // Outer neon smoked-glass chassis docked flush against active screen edge.
-        val innerR = dp(14).toFloat()
+        // Outer wrapper is transparent so the vertical rail cleanly sits outside the 40% glass chassis.
+        val chassis = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = false
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        // Smoked-glass neon chassis wrapping ONLY the 40% main deck.
+        val innerR = dp(12).toFloat()
         val edgeR = dp(4).toFloat()
         val outerRadii = if (isLeft) {
             floatArrayOf(edgeR, edgeR, innerR, innerR, innerR, innerR, edgeR, edgeR)
@@ -146,73 +171,43 @@ internal object CompactSideStreamDeck {
             GradientDrawable.Orientation.TL_BR,
             intArrayOf(
                 Color.parseColor("#EC060814"),
-                Color.parseColor("#F204050E"),
-                Color.parseColor("#EF0B071C"),
+                Color.parseColor("#F404050E"),
+                Color.parseColor("#F00B071C"),
             ),
         ).apply {
             cornerRadii = outerRadii
             setStroke(dp(1f).coerceAtLeast(1), Color.parseColor("#44FFFFFF"))
         }
-        val chassisLayer = LayerDrawable(arrayOf(haloBg, glassBg)).apply {
+        val mainLayer = LayerDrawable(arrayOf(haloBg, glassBg)).apply {
             val inset = dp(1.5f).coerceAtLeast(2)
             setLayerInset(1, inset, inset, inset, inset)
         }
 
-        val chassis = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val mainCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
             isClickable = true
-            background = chassisLayer
+            background = mainLayer
             setPadding(dp(5), dp(5), dp(5), dp(5))
-            clipToOutline = true
-            outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(view: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, view.width, view.height, dp(10).toFloat())
-                }
-            }
-        }
-
-        val pillarsRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
             layoutParams = LinearLayout.LayoutParams(
+                mainWidthPx,
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f,
-            ).apply {
-                bottomMargin = dp(4)
-            }
+            )
         }
 
-        lateinit var rebuildPillars: () -> Unit
-
-        // ---------- 1. Slim Vertical Action Rail (inner edge) ----------
+        // ---------- 1. Slim 7-Button Vertical Rail (outside 40% main deck) ----------
         val rail = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+            isClickable = true
             layoutParams = LinearLayout.LayoutParams(
-                dp(34),
+                railWidthPx,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ).apply {
-                if (isLeft) marginStart = dp(4) else marginEnd = dp(4)
+                if (isLeft) marginStart = railGapPx else marginEnd = railGapPx
             }
         }
-
-        val closeBtn = ImageButton(context).apply {
-            setImageResource(R.drawable.ic_close)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            imageTintList = ColorStateList.valueOf(Color.parseColor("#FFD2DC"))
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            background = keycapRipple(makeGlassRect(dp(8).toFloat(), "#CC2E0A16", "#E019050B", COLOR_CRIMSON, dp(1f)))
-            contentDescription = "Close Stream Deck"
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(28),
-            ).apply { bottomMargin = dp(3) }
-            setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                onDismiss()
-            }
-        }
-        rail.addView(closeBtn)
 
         fun addVerticalRailButton(
             label: String,
@@ -221,6 +216,8 @@ internal object CompactSideStreamDeck {
             accentHex: String,
             topHex: String,
             bottomHex: String,
+            iconOnly: Boolean = false,
+            index: Int,
             onClick: () -> Unit,
         ) {
             val btn = VerticalRailButton(
@@ -228,15 +225,17 @@ internal object CompactSideStreamDeck {
                 label = label,
                 iconRes = iconRes,
                 drawMoonIcon = isMoonIcon,
+                iconOnly = iconOnly,
                 accentColor = Color.parseColor(accentHex),
                 topColor = Color.parseColor(topHex),
                 bottomColor = Color.parseColor(bottomHex),
             ).apply {
+                contentDescription = label
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     0,
                     1f,
-                ).apply { topMargin = dp(3) }
+                ).apply { if (index > 0) topMargin = dp(3) }
                 setOnClickListener {
                     onInteraction()
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -246,31 +245,71 @@ internal object CompactSideStreamDeck {
             rail.addView(btn)
         }
 
-        addVerticalRailButton("SLEEP", null, isMoonIcon = true, accentHex = "#C084FC", topHex = "#CC231040", bottomHex = "#E6120724") {
+        addVerticalRailButton(
+            label = "ADD",
+            iconRes = R.drawable.ic_add,
+            accentHex = COLOR_ADD,
+            topHex = "#E60B2B18",
+            bottomHex = "#F005160C",
+            index = 0,
+        ) {
+            onDismiss()
+            onAddStream?.invoke()
+        }
+        addVerticalRailButton(
+            label = "SLEEP",
+            iconRes = null,
+            isMoonIcon = true,
+            accentHex = COLOR_PURPLE,
+            topHex = "#E6231040",
+            bottomHex = "#F0120724",
+            index = 1,
+        ) {
             onDismiss()
             runCatching { onOpenSleepTimer() }
         }
-        addVerticalRailButton("MUTE ALL", R.drawable.baseline_volume_off_black_24, accentHex = COLOR_CRIMSON, topHex = "#CC2A0814", bottomHex = "#E6140409") {
+        addVerticalRailButton(
+            label = "MUTE",
+            iconRes = R.drawable.baseline_volume_off_black_24,
+            accentHex = COLOR_CRIMSON,
+            topHex = "#E62A0814",
+            bottomHex = "#F0140409",
+            index = 2,
+        ) {
             stateProvider().streams.forEach { s ->
                 MultiviewSessionReducer.stableIdentity(s)?.let { id ->
                     viewModel.setAudioVolume(id, 0f)
-                    pillarVolumeUpdaters[id]?.invoke(0f)
+                    cardVolumeUpdaters[id]?.invoke(0f)
                 }
             }
             updateMasterAudioFn?.invoke(0f, true)
         }
-        addVerticalRailButton("EQUALIZE", R.drawable.ic_pref_tune, accentHex = "#C084FC", topHex = "#CC21103A", bottomHex = "#E6110620") {
+        addVerticalRailButton(
+            label = "EQ",
+            iconRes = R.drawable.ic_pref_tune,
+            accentHex = COLOR_PURPLE,
+            topHex = "#E621103A",
+            bottomHex = "#F0110620",
+            index = 3,
+        ) {
             val streams = stateProvider().streams
             val equalVol = (1.0f / streams.size.coerceAtLeast(1)).coerceIn(0.15f, 1f)
             streams.forEach { s ->
                 MultiviewSessionReducer.stableIdentity(s)?.let { id ->
                     viewModel.setAudioVolume(id, equalVol)
-                    pillarVolumeUpdaters[id]?.invoke(equalVol)
+                    cardVolumeUpdaters[id]?.invoke(equalVol)
                 }
             }
             updateMasterAudioFn?.invoke(equalVol, true)
         }
-        addVerticalRailButton("SOLO", R.drawable.ic_pref_star, accentHex = COLOR_CYAN, topHex = "#CC08242C", bottomHex = "#E6041216") {
+        addVerticalRailButton(
+            label = "SOLO",
+            iconRes = R.drawable.ic_pref_star,
+            accentHex = COLOR_CYAN,
+            topHex = "#E608242C",
+            bottomHex = "#F0041216",
+            index = 4,
+        ) {
             val st = stateProvider()
             val active = st.activeIdentity
                 ?: st.streams.firstOrNull()?.let { MultiviewSessionReducer.stableIdentity(it) }
@@ -278,12 +317,19 @@ internal object CompactSideStreamDeck {
                 MultiviewSessionReducer.stableIdentity(s)?.let { id ->
                     val next = if (id == active) 1f else 0f
                     viewModel.setAudioVolume(id, next)
-                    pillarVolumeUpdaters[id]?.invoke(next)
+                    cardVolumeUpdaters[id]?.invoke(next)
                 }
             }
             updateMasterAudioFn?.invoke(1f, true)
         }
-        addVerticalRailButton("CLEAR", R.drawable.ic_pref_delete, accentHex = COLOR_AMBER, topHex = "#CC2A1206", bottomHex = "#E6140802") {
+        addVerticalRailButton(
+            label = "CLR",
+            iconRes = R.drawable.ic_pref_delete,
+            accentHex = COLOR_AMBER,
+            topHex = "#E62A1206",
+            bottomHex = "#F0140802",
+            index = 5,
+        ) {
             stateProvider().streams.toList().forEach { s ->
                 MultiviewSessionReducer.stableIdentity(s)?.let { id ->
                     viewModel.remove(id)
@@ -291,24 +337,16 @@ internal object CompactSideStreamDeck {
             }
             onDismiss()
         }
-
-        // ---------- 2. Main Column (Top 4 Pillars + Bottom 3 Control Bars) ----------
-        val mainCol = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                1f,
-            )
-        }
-        mainCol.addView(pillarsRow)
-
-        val bottomControls = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            )
+        addVerticalRailButton(
+            label = "CLOSE",
+            iconRes = R.drawable.ic_close,
+            accentHex = COLOR_CRIMSON,
+            topHex = "#E62E0A16",
+            bottomHex = "#F019050B",
+            iconOnly = true,
+            index = 6,
+        ) {
+            onDismiss()
         }
 
         // Helper for press-and-hold +/- buttons
@@ -316,13 +354,15 @@ internal object CompactSideStreamDeck {
         fun makeStepButton(
             symbol: String,
             accentColor: Int,
-            heightDp: Int,
+            widthDp: Int,
+            heightPxOrMatch: Int,
+            textSizeDp: Float = 15f,
             onStep: () -> Unit,
         ): TextView {
             val btn = TextView(context).apply {
                 text = symbol
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, textSizeDp)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 includeFontPadding = false
@@ -330,15 +370,19 @@ internal object CompactSideStreamDeck {
                     GradientDrawable(
                         GradientDrawable.Orientation.TOP_BOTTOM,
                         intArrayOf(
-                            ColorUtils.setAlphaComponent(accentColor, 0x45),
-                            ColorUtils.setAlphaComponent(accentColor, 0x20),
+                            ColorUtils.setAlphaComponent(accentColor, 0x4E),
+                            ColorUtils.setAlphaComponent(accentColor, 0x22),
                         ),
                     ).apply {
                         cornerRadius = dp(6).toFloat()
-                        setStroke(dp(1f).coerceAtLeast(1), ColorUtils.setAlphaComponent(accentColor, 0xCC))
+                        setStroke(dp(1f).coerceAtLeast(1), ColorUtils.setAlphaComponent(accentColor, 0xD8))
                     },
                 )
-                layoutParams = LinearLayout.LayoutParams(dp(26), dp(heightDp))
+                layoutParams = LinearLayout.LayoutParams(
+                    if (widthDp > 0) dp(widthDp) else 0,
+                    heightPxOrMatch,
+                    if (widthDp > 0) 0f else 1f,
+                )
             }
             var repeatRunnable: Runnable? = null
             var held = false
@@ -384,20 +428,47 @@ internal object CompactSideStreamDeck {
             return btn
         }
 
-        // ---------- Bottom Bar 1: ALL (lime-yellow + Auto-160p quality buttons) ----------
+        // ---------- 2. Top 2x2 Stream Grid Container ----------
+        val gridContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                2.04f,
+            ).apply { bottomMargin = dp(4) }
+        }
+        mainCol.addView(gridContainer)
+
+        // ---------- 3. Bottom 3 Global Cards (zero scroll!) ----------
+        val hasBrightness = onReadBrightness != null && onSetBrightness != null
+        val bottomWeight = if (hasBrightness) 1.00f else 0.72f
+        val bottomControls = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                bottomWeight,
+            )
+        }
+
+        // Bottom Bar 1: ALL (lime-yellow + FULL-WIDTH tall Auto–160 quality pills)
         val voltColor = Color.parseColor(COLOR_VOLT)
         val initialState = stateProvider()
         val initialMasterVol = initialState.streams.firstOrNull()?.let { s ->
             MultiviewSessionReducer.stableIdentity(s)?.let { viewModel.audioVolume(it) }
         } ?: 1f
+        if (initialMasterVol > 0.01f) lastNonZeroMasterVol = initialMasterVol
 
         val allCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = makeGlassRect(dp(9).toFloat(), "#D8162106", "#E6090E02", COLOR_VOLT, dp(1.1f))
-            setPadding(dp(6), dp(4), dp(6), dp(4))
+            background = makeGlassRect(dp(8).toFloat(), "#D8162106", "#E6090E02", COLOR_VOLT, dp(1.1f))
+            setPadding(dp(5), dp(3), dp(5), dp(3))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                0,
+                1.68f,
             ).apply { bottomMargin = dp(3) }
         }
         val allTopRow = LinearLayout(context).apply {
@@ -405,36 +476,72 @@ internal object CompactSideStreamDeck {
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(23),
-            ).apply { bottomMargin = dp(3) }
+                0,
+                0.96f,
+            ).apply { bottomMargin = dp(2.5f) }
         }
-        val allIcon = ImageView(context).apply {
-            setImageResource(R.drawable.baseline_volume_up_black_24)
-            imageTintList = ColorStateList.valueOf(voltColor)
-            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(4) }
+        lateinit var allSlider: DjFaderView
+        val allIcon = ImageButton(context).apply {
+            setImageResource(
+                if (initialMasterVol <= 0.01f) R.drawable.baseline_volume_off_black_24
+                else R.drawable.baseline_volume_up_black_24,
+            )
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            imageTintList = ColorStateList.valueOf(
+                if (initialMasterVol <= 0.01f) Color.parseColor(COLOR_CRIMSON) else voltColor,
+            )
+            background = null
+            setPadding(0, 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(2) }
+        }
+        val allLabel = TextView(context).apply {
+            text = "ALL"
+            setTextColor(Color.parseColor("#E9FF99"))
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9f)
+            typeface = Typeface.DEFAULT_BOLD
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(dp(24), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(2)
+            }
         }
         val allPctText = TextView(context).apply {
             text = "${(initialMasterVol * 100f).roundToInt()}%"
             setTextColor(Color.parseColor("#E9FF99"))
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9.5f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             includeFontPadding = false
-            layoutParams = LinearLayout.LayoutParams(dp(30), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(4)
+            layoutParams = LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(3)
             }
         }
-        lateinit var allSlider: DjFaderView
+        fun syncMasterIcon(vol: Float) {
+            allIcon.setImageResource(
+                if (vol <= 0.01f) R.drawable.baseline_volume_off_black_24
+                else R.drawable.baseline_volume_up_black_24,
+            )
+            allIcon.imageTintList = ColorStateList.valueOf(
+                if (vol <= 0.01f) Color.parseColor(COLOR_CRIMSON) else voltColor,
+            )
+        }
         fun applyMasterVol(next: Float) {
             val clamped = next.coerceIn(0f, 1f)
+            if (clamped > 0.01f) lastNonZeroMasterVol = clamped
             allSlider.setVolume(clamped)
             allPctText.text = "${(clamped * 100f).roundToInt()}%"
+            syncMasterIcon(clamped)
             stateProvider().streams.forEach { s ->
                 MultiviewSessionReducer.stableIdentity(s)?.let { id ->
                     viewModel.setAudioVolume(id, clamped)
-                    pillarVolumeUpdaters[id]?.invoke(clamped)
+                    cardVolumeUpdaters[id]?.invoke(clamped)
                 }
             }
+        }
+        allIcon.setOnClickListener {
+            onInteraction()
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            val cur = allSlider.getVolume()
+            applyMasterVol(if (cur <= 0.01f) lastNonZeroMasterVol else 0f)
         }
         allSlider = DjFaderView(
             context = context,
@@ -450,38 +557,51 @@ internal object CompactSideStreamDeck {
             onDragStateChanged = onHoldStateChanged,
             onVolumeChanged = { v ->
                 onInteraction()
+                if (v > 0.01f) lastNonZeroMasterVol = v
                 allPctText.text = "${(v * 100f).roundToInt()}%"
+                syncMasterIcon(v)
                 stateProvider().streams.forEach { s ->
                     MultiviewSessionReducer.stableIdentity(s)?.let { id ->
                         viewModel.setAudioVolume(id, v)
-                        pillarVolumeUpdaters[id]?.invoke(v)
+                        cardVolumeUpdaters[id]?.invoke(v)
                     }
                 }
             },
         ).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(22), 1f).apply { marginEnd = dp(3) }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                marginEnd = dp(2)
+            }
         }
-        val allMinus = makeStepButton("−", voltColor, 22) { applyMasterVol(allSlider.getVolume() - VOL_STEP) }.apply {
+        val allMinus = makeStepButton("−", voltColor, 34, ViewGroup.LayoutParams.MATCH_PARENT, 14f) {
+            applyMasterVol(allSlider.getVolume() - VOL_STEP)
+        }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3)
         }
-        val allPlus = makeStepButton("+", voltColor, 22) { applyMasterVol(allSlider.getVolume() + VOL_STEP) }
+        val allPlus = makeStepButton("+", voltColor, 34, ViewGroup.LayoutParams.MATCH_PARENT, 14f) {
+            applyMasterVol(allSlider.getVolume() + VOL_STEP)
+        }
         updateMasterAudioFn = { vol, updateSlider ->
             val clamped = vol.coerceIn(0f, 1f)
+            if (clamped > 0.01f) lastNonZeroMasterVol = clamped
             if (updateSlider) allSlider.setVolume(clamped)
             allPctText.text = "${(clamped * 100f).roundToInt()}%"
+            syncMasterIcon(clamped)
         }
         allTopRow.addView(allIcon)
+        allTopRow.addView(allLabel)
         allTopRow.addView(allSlider)
         allTopRow.addView(allPctText)
         allTopRow.addView(allMinus)
         allTopRow.addView(allPlus)
         allCard.addView(allTopRow)
 
+        // Full-width tall global quality buttons (stretched 100% edge-to-edge)
         val allQualityRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(21),
+                0,
+                1.04f,
             )
         }
         val masterPills = mutableListOf<Pair<String?, TextView>>()
@@ -491,17 +611,17 @@ internal object CompactSideStreamDeck {
                     GradientDrawable.Orientation.TOP_BOTTOM,
                     intArrayOf(Color.parseColor("#E6C2FF00"), Color.parseColor("#D98AB800")),
                 ).apply {
-                    cornerRadius = dp(4).toFloat()
+                    cornerRadius = dp(5).toFloat()
                     setStroke(dp(1f).coerceAtLeast(1), Color.WHITE)
                 }
             } else {
                 GradientDrawable().apply {
-                    cornerRadius = dp(4).toFloat()
+                    cornerRadius = dp(5).toFloat()
                     setColor(Color.parseColor("#99151E08"))
-                    setStroke(dp(1f).coerceAtLeast(1), Color.parseColor("#55C2FF00"))
+                    setStroke(dp(1f).coerceAtLeast(1), Color.parseColor("#66C2FF00"))
                 }
             }
-            tv.setTextColor(if (active) Color.parseColor("#0A1002") else Color.parseColor("#E8F5CC"))
+            tv.setTextColor(if (active) Color.parseColor("#0A1002") else Color.parseColor("#ECFCC4"))
         }
         fun refreshMasterPills() {
             val st = stateProvider()
@@ -517,17 +637,17 @@ internal object CompactSideStreamDeck {
             masterPills.forEach { (qVal, tv) -> styleMasterPill(tv, qVal == common) }
         }
         (listOf<String?>(null) + STANDARD_QUALITIES).forEachIndexed { idx, qVal ->
-            val label = qVal ?: autoLabel
+            val label = shortQualityLabel(qVal, autoLabel)
             val pill = TextView(context).apply {
                 text = label
-                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 8.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10f)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 includeFontPadding = false
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                    if (idx > 0) marginStart = dp(2.5f)
+                    if (idx > 0) marginStart = dp(3)
                 }
                 setOnClickListener {
                     onInteraction()
@@ -538,7 +658,7 @@ internal object CompactSideStreamDeck {
                         }
                     }
                     refreshMasterPills()
-                    pillarPillUpdaters.forEach { it() }
+                    cardPillUpdaters.forEach { it() }
                 }
             }
             masterPills.add(qVal to pill)
@@ -548,32 +668,44 @@ internal object CompactSideStreamDeck {
         allCard.addView(allQualityRow)
         bottomControls.addView(allCard)
 
-        // ---------- Bottom Bar 2: Brightness (gold-yellow right next to ALL) ----------
-        if (onReadBrightness != null && onSetBrightness != null) {
+        // Bottom Bar 2: Brightness (gold-yellow)
+        if (hasBrightness) {
             val goldColor = Color.parseColor(COLOR_GOLD)
-            var currentBrightness = onReadBrightness().coerceIn(0.01f, 1f)
+            var currentBrightness = onReadBrightness!!().coerceIn(0.01f, 1f)
             val brightCard = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = makeGlassRect(dp(9).toFloat(), "#D8241A04", "#E6120C02", COLOR_GOLD, dp(1.1f))
-                setPadding(dp(6), dp(3), dp(6), dp(3))
+                background = makeGlassRect(dp(8).toFloat(), "#D8241A04", "#E6120C02", COLOR_GOLD, dp(1.1f))
+                setPadding(dp(5), dp(3), dp(5), dp(3))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    dp(29),
+                    0,
+                    1f,
                 ).apply { bottomMargin = dp(3) }
             }
             val sunView = SunIconView(context).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(4) }
+                layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(3) }
+            }
+            val brightLabel = TextView(context).apply {
+                text = "Bright"
+                setTextColor(Color.parseColor("#FDE68A"))
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 8.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                includeFontPadding = false
+                maxLines = 1
+                layoutParams = LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(2)
+                }
             }
             val brightPctText = TextView(context).apply {
                 text = "${(currentBrightness * 100f).roundToInt()}%"
                 setTextColor(Color.parseColor("#FDE68A"))
-                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10f)
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9.5f)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
                 includeFontPadding = false
-                layoutParams = LinearLayout.LayoutParams(dp(30), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = dp(4)
+                layoutParams = LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(3)
                 }
             }
             lateinit var brightSlider: DjFaderView
@@ -581,7 +713,7 @@ internal object CompactSideStreamDeck {
                 currentBrightness = next.coerceIn(0.01f, 1f)
                 brightSlider.setVolume(currentBrightness)
                 brightPctText.text = "${(currentBrightness * 100f).roundToInt()}%"
-                onSetBrightness(currentBrightness)
+                onSetBrightness!!(currentBrightness)
             }
             brightSlider = DjFaderView(
                 context = context,
@@ -599,16 +731,23 @@ internal object CompactSideStreamDeck {
                     onInteraction()
                     currentBrightness = v.coerceIn(0.01f, 1f)
                     brightPctText.text = "${(currentBrightness * 100f).roundToInt()}%"
-                    onSetBrightness(currentBrightness)
+                    onSetBrightness!!(currentBrightness)
                 },
             ).apply {
-                layoutParams = LinearLayout.LayoutParams(0, dp(22), 1f).apply { marginEnd = dp(3) }
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                    marginEnd = dp(2)
+                }
             }
-            val bMinus = makeStepButton("−", goldColor, 22) { applyBrightness(currentBrightness - BRIGHTNESS_STEP) }.apply {
+            val bMinus = makeStepButton("−", goldColor, 34, ViewGroup.LayoutParams.MATCH_PARENT, 14f) {
+                applyBrightness(currentBrightness - BRIGHTNESS_STEP)
+            }.apply {
                 (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3)
             }
-            val bPlus = makeStepButton("+", goldColor, 22) { applyBrightness(currentBrightness + BRIGHTNESS_STEP) }
+            val bPlus = makeStepButton("+", goldColor, 34, ViewGroup.LayoutParams.MATCH_PARENT, 14f) {
+                applyBrightness(currentBrightness + BRIGHTNESS_STEP)
+            }
             brightCard.addView(sunView)
+            brightCard.addView(brightLabel)
             brightCard.addView(brightSlider)
             brightCard.addView(brightPctText)
             brightCard.addView(bMinus)
@@ -616,7 +755,7 @@ internal object CompactSideStreamDeck {
             bottomControls.addView(brightCard)
         }
 
-        // ---------- Bottom Bar 3: System Volume (cyan, speaker icon ONLY) ----------
+        // Bottom Bar 3: System Volume (cyan, speaker icon ONLY)
         val cyanColor = Color.parseColor(COLOR_CYAN)
         val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val maxSysVol = (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
@@ -626,25 +765,37 @@ internal object CompactSideStreamDeck {
         val sysCard = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = makeGlassRect(dp(9).toFloat(), "#D8061F26", "#E6020F14", COLOR_CYAN, dp(1.1f))
-            setPadding(dp(6), dp(3), dp(6), dp(3))
+            background = makeGlassRect(dp(8).toFloat(), "#D8061F26", "#E6020F14", COLOR_CYAN, dp(1.1f))
+            setPadding(dp(5), dp(3), dp(5), dp(3))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(29),
+                0,
+                1f,
             )
         }
         val sysIcon = ImageView(context).apply {
             imageTintList = ColorStateList.valueOf(cyanColor)
-            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(4) }
+            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(3) }
+        }
+        val sysLabel = TextView(context).apply {
+            text = "Sys"
+            setTextColor(Color.parseColor("#B8F8FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 8.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            includeFontPadding = false
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(2)
+            }
         }
         val sysPctText = TextView(context).apply {
             setTextColor(Color.parseColor("#B8F8FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9.5f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             includeFontPadding = false
-            layoutParams = LinearLayout.LayoutParams(dp(30), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(4)
+            layoutParams = LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(3)
             }
         }
         var isDraggingSys = false
@@ -682,7 +833,9 @@ internal object CompactSideStreamDeck {
                 )
             },
         ).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(22), 1f).apply { marginEnd = dp(3) }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                marginEnd = dp(2)
+            }
         }
         fun stepSysVolume(delta: Int) {
             val cur = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
@@ -690,12 +843,13 @@ internal object CompactSideStreamDeck {
             audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
             syncSysUi()
         }
-        val sysMinus = makeStepButton("−", cyanColor, 22) { stepSysVolume(-1) }.apply {
+        val sysMinus = makeStepButton("−", cyanColor, 34, ViewGroup.LayoutParams.MATCH_PARENT, 14f) { stepSysVolume(-1) }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3)
         }
-        val sysPlus = makeStepButton("+", cyanColor, 22) { stepSysVolume(+1) }
+        val sysPlus = makeStepButton("+", cyanColor, 34, ViewGroup.LayoutParams.MATCH_PARENT, 14f) { stepSysVolume(+1) }
         syncSysUi()
         sysCard.addView(sysIcon)
+        sysCard.addView(sysLabel)
         sysCard.addView(sysSlider)
         sysCard.addView(sysPctText)
         sysCard.addView(sysMinus)
@@ -718,107 +872,144 @@ internal object CompactSideStreamDeck {
             )
         }
 
-        // ---------- Build the 4 Vertical Stream Pillars ----------
-        val pillarPalettes = mutableMapOf<String, StreamerPalette>()
-        val pillarPaletteAppliers = mutableMapOf<String, (StreamerPalette) -> Unit>()
+        // ---------- Build the 2x2 Stream Cards Grid ----------
+        val cardPalettes = mutableMapOf<String, StreamerPalette>()
+        val cardPaletteAppliers = mutableMapOf<String, (StreamerPalette) -> Unit>()
 
         fun applyDistinctPalettes() {
             val ids = stateProvider().streams.mapNotNull { MultiviewSessionReducer.stableIdentity(it) }
-            val raw = ids.map { id -> pillarPalettes[id] ?: StreamerPaletteCache.fallback(id) }
+            val raw = ids.map { id -> cardPalettes[id] ?: StreamerPaletteCache.fallback(id) }
             val distinct = StreamerPaletteCache.ensureDistinctPalettes(raw)
-            ids.forEachIndexed { idx, id -> pillarPaletteAppliers[id]?.invoke(distinct[idx]) }
+            ids.forEachIndexed { idx, id -> cardPaletteAppliers[id]?.invoke(distinct[idx]) }
         }
 
-        rebuildPillars = {
-            pillarsRow.removeAllViews()
+        lateinit var rebuildGrid: () -> Unit
+        rebuildGrid = {
+            gridContainer.removeAllViews()
             healthDotUpdaters.clear()
-            pillarVolumeUpdaters.clear()
-            pillarPillUpdaters.clear()
-            pillarPaletteAppliers.clear()
+            cardVolumeUpdaters.clear()
+            cardPillUpdaters.clear()
+            cardPaletteAppliers.clear()
+            cardViews.clear()
 
             val state = stateProvider()
             val streams = state.streams.toList()
             val playback = playbackProvider()
             val healthMap = runCatching { healthProvider() }.getOrDefault(emptyMap())
 
-            streams.forEachIndexed { index, stream ->
-                val id = MultiviewSessionReducer.stableIdentity(stream) ?: return@forEachIndexed
-                val seedKey = stream.channelLogin?.takeIf { it.isNotBlank() }
-                    ?: stream.channelName?.takeIf { it.isNotBlank() }
-                    ?: id
-                val initialBannerUrl = viewModel.cachedBannerUrl(stream)
-                val cached = StreamerPaletteCache.getCached(stream.channelImage, initialBannerUrl)
-                val basePalette = cached ?: pillarPalettes[id] ?: StreamerPaletteCache.fallback(seedKey)
-                pillarPalettes[id] = basePalette
-
-                val pillar = buildStreamPillar(
-                    context = context,
-                    dp = ::dp,
-                    index = index,
-                    totalStreams = streams.size,
-                    stream = stream,
-                    identity = id,
-                    autoLabel = autoLabel,
-                    initialPalette = basePalette,
-                    initialVolume = viewModel.audioVolume(id),
-                    snapshot = playback[id],
-                    initialHealth = healthMap[id],
-                    viewModel = viewModel,
-                    stateProvider = stateProvider,
-                    onHoldStateChanged = onHoldStateChanged,
-                    onInteraction = onInteraction,
-                    makeStepButton = ::makeStepButton,
-                    onOpenNormalPlayer = {
-                        onDismiss()
-                        onOpenNormalPlayer(id)
-                    },
-                    onRemoved = {
-                        viewModel.remove(id)
-                        if (stateProvider().streams.isEmpty()) {
-                            onDismiss()
-                        } else {
-                            rebuildPillars()
-                            refreshMasterPills()
-                        }
-                    },
-                    onQualityChanged = { refreshMasterPills() },
-                    registerVolumeUpdater = { updater -> pillarVolumeUpdaters[id] = updater },
-                    registerPillUpdater = { updater -> pillarPillUpdaters.add(updater) },
-                    registerHealthUpdater = { updater -> healthDotUpdaters[id] = updater },
-                    registerPaletteApplier = { applier -> pillarPaletteAppliers[id] = applier },
-                )
-                val lp = LinearLayout.LayoutParams(
-                    0,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    1f,
-                ).apply {
-                    if (index > 0) marginStart = dp(3.5f)
+            // Arrange into rows of 2 (1 row for 1-2 streams, 2 rows for 3-4 streams).
+            val rows = streams.chunked(2)
+            rows.forEachIndexed { rowIdx, rowStreams ->
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    clipChildren = false
+                    clipToPadding = false
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        0,
+                        1f,
+                    ).apply {
+                        if (rowIdx > 0) topMargin = dp(4)
+                    }
                 }
-                pillarsRow.addView(pillar, lp)
+                rowStreams.forEachIndexed { colIdx, stream ->
+                    val index = rowIdx * 2 + colIdx
+                    val id = MultiviewSessionReducer.stableIdentity(stream) ?: return@forEachIndexed
+                    val seedKey = stream.channelLogin?.takeIf { it.isNotBlank() }
+                        ?: stream.channelName?.takeIf { it.isNotBlank() }
+                        ?: id
+                    val initialBannerUrl = viewModel.cachedBannerUrl(stream)
+                    val cached = StreamerPaletteCache.getCached(stream.channelImage, initialBannerUrl)
+                    val basePalette = cached ?: cardPalettes[id] ?: StreamerPaletteCache.fallback(seedKey)
+                    cardPalettes[id] = basePalette
 
-                if (cached == null || initialBannerUrl == null) {
-                    overlayScope.launch {
-                        val resolvedBanner = initialBannerUrl ?: runCatching {
-                            viewModel.resolveChannelBannerUrl(stream)
-                        }.getOrNull()
-                        val loaded = StreamerPaletteCache.loadOrExtract(
-                            context = appContext,
-                            avatarUrl = stream.channelImage,
-                            bannerUrl = resolvedBanner,
-                            seedKey = seedKey,
-                        )
-                        if (isActive()) {
-                            pillarPalettes[id] = loaded
-                            applyDistinctPalettes()
+                    val card = buildStreamCard(
+                        context = context,
+                        dp = ::dp,
+                        index = index,
+                        stream = stream,
+                        identity = id,
+                        autoLabel = autoLabel,
+                        initialPalette = basePalette,
+                        initialVolume = viewModel.audioVolume(id),
+                        snapshot = playback[id],
+                        initialHealth = healthMap[id],
+                        viewModel = viewModel,
+                        stateProvider = stateProvider,
+                        cardViewsProvider = { cardViews },
+                        onHoldStateChanged = onHoldStateChanged,
+                        onInteraction = onInteraction,
+                        makeStepButton = ::makeStepButton,
+                        onOpenNormalPlayer = {
+                            onDismiss()
+                            onOpenNormalPlayer(id)
+                        },
+                        onRemoved = {
+                            viewModel.remove(id)
+                            if (stateProvider().streams.isEmpty()) {
+                                onDismiss()
+                            } else {
+                                rebuildGrid()
+                                refreshMasterPills()
+                            }
+                        },
+                        onReordered = { targetIndex ->
+                            if (targetIndex != index) {
+                                viewModel.reorder(id, targetIndex)
+                                rebuildGrid()
+                                refreshMasterPills()
+                            }
+                        },
+                        onQualityChanged = { refreshMasterPills() },
+                        registerVolumeUpdater = { updater -> cardVolumeUpdaters[id] = updater },
+                        registerPillUpdater = { updater -> cardPillUpdaters.add(updater) },
+                        registerHealthUpdater = { updater -> healthDotUpdaters[id] = updater },
+                        registerPaletteApplier = { applier -> cardPaletteAppliers[id] = applier },
+                    )
+                    cardViews.add(id to card)
+                    val lp = LinearLayout.LayoutParams(
+                        0,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        1f,
+                    ).apply {
+                        if (colIdx > 0) marginStart = dp(4)
+                    }
+                    row.addView(card, lp)
+
+                    if (cached == null || initialBannerUrl == null) {
+                        overlayScope.launch {
+                            val resolvedBanner = initialBannerUrl ?: runCatching {
+                                viewModel.resolveChannelBannerUrl(stream)
+                            }.getOrNull()
+                            val loaded = StreamerPaletteCache.loadOrExtract(
+                                context = appContext,
+                                avatarUrl = stream.channelImage,
+                                bannerUrl = resolvedBanner,
+                                seedKey = seedKey,
+                            )
+                            if (isActive()) {
+                                cardPalettes[id] = loaded
+                                applyDistinctPalettes()
+                            }
                         }
                     }
                 }
+                // If an odd second row has 1 stream (3 total), add a subtle empty spacer so card width stays 50%.
+                if (rowStreams.size == 1 && streams.size >= 3) {
+                    val emptySlot = View(context).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                            marginStart = dp(4)
+                        }
+                    }
+                    row.addView(emptySlot)
+                }
+                gridContainer.addView(row)
             }
             applyDistinctPalettes()
             refreshMasterPills()
         }
 
-        rebuildPillars()
+        rebuildGrid()
 
         if (isLeft) {
             chassis.addView(mainCol)
@@ -840,11 +1031,11 @@ internal object CompactSideStreamDeck {
         )
     }
 
-    private fun buildStreamPillar(
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildStreamCard(
         context: Context,
         dp: (Int) -> Int,
         index: Int,
-        totalStreams: Int,
         stream: Stream,
         identity: String,
         autoLabel: String,
@@ -854,11 +1045,13 @@ internal object CompactSideStreamDeck {
         initialHealth: MultiviewLiveHealth?,
         viewModel: MultiviewViewModel,
         stateProvider: () -> MultiviewSessionState,
+        cardViewsProvider: () -> List<Pair<String, View>>,
         onHoldStateChanged: (Boolean) -> Unit,
         onInteraction: () -> Unit,
-        makeStepButton: (String, Int, Int, () -> Unit) -> TextView,
+        makeStepButton: (String, Int, Int, Int, Float, () -> Unit) -> TextView,
         onOpenNormalPlayer: () -> Unit,
         onRemoved: () -> Unit,
+        onReordered: (Int) -> Unit,
         onQualityChanged: () -> Unit,
         registerVolumeUpdater: ((Float) -> Unit) -> Unit,
         registerPillUpdater: (() -> Unit) -> Unit,
@@ -869,19 +1062,27 @@ internal object CompactSideStreamDeck {
         var currentVol = initialVolume.coerceIn(0f, 1f)
         var lastNonZeroVol = if (currentVol > 0.01f) currentVol else 0.7f
 
-        val pillar = LinearLayout(context).apply {
+        val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setPadding(dp(5), dp(4), dp(5), dp(4))
+            clipChildren = false
+            clipToPadding = false
         }
 
-        // Top compact header: Avatar + #N + live/buf status dot (no names!)
+        // ---------- 1. Ultra-slim 1-line Header: [Avatar+dot] [Name] [mute][audio][expand][X] ----------
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(22),
-            ).apply { bottomMargin = dp(3) }
+                dp(21),
+            ).apply { bottomMargin = dp(2) }
+        }
+
+        // Draggable avatar container with live/buffering status dot
+        val avatarBox = FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(3) }
+            contentDescription = "Drag to reorder stream"
         }
         val avatar = ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -891,17 +1092,11 @@ internal object CompactSideStreamDeck {
                     outline.setOval(0, 0, view.width, view.height)
                 }
             }
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(3) }
+            layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
             loadStreamProfileImage(context, this, stream)
         }
-        val slotLabel = TextView(context).apply {
-            text = "#${index + 1}"
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5f)
-            typeface = Typeface.DEFAULT_BOLD
-            includeFontPadding = false
-        }
         val healthDot = View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply { marginStart = dp(3) }
+            layoutParams = FrameLayout.LayoutParams(dp(6), dp(6), Gravity.BOTTOM or Gravity.END)
         }
         fun updateHealthDot(health: MultiviewLiveHealth?) {
             val dotColor = when {
@@ -912,64 +1107,136 @@ internal object CompactSideStreamDeck {
             healthDot.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(dotColor)
+                setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#0A0D18"))
             }
         }
         updateHealthDot(initialHealth)
         registerHealthUpdater(::updateHealthDot)
-        header.addView(avatar)
-        header.addView(slotLabel)
-        header.addView(healthDot)
-        pillar.addView(header)
+        avatarBox.addView(avatar)
+        avatarBox.addView(healthDot)
 
-        // Body: 2 clean sub-columns (Left: +/−, %, vertical slider, 2x2 icons; Right: Auto-160p stack)
-        val body = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f,
-            )
+        // Swipe/drag on avatar to reorder/swap cards
+        var dragStartX = 0f
+        var dragStartY = 0f
+        var isDraggingCard = false
+        var highlightedTarget: View? = null
+        val rect = Rect()
+        avatarBox.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    dragStartX = event.rawX
+                    dragStartY = event.rawY
+                    isDraggingCard = true
+                    onInteraction()
+                    onHoldStateChanged(true)
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    card.elevation = dp(8).toFloat()
+                    card.animate().scaleX(1.04f).scaleY(1.04f).alpha(0.90f).setDuration(90).start()
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (isDraggingCard) {
+                        card.translationX = event.rawX - dragStartX
+                        card.translationY = event.rawY - dragStartY
+                        val hit = cardViewsProvider().firstOrNull { (otherId, otherView) ->
+                            otherId != identity && otherView.getGlobalVisibleRect(rect) &&
+                                rect.contains(event.rawX.roundToInt(), event.rawY.roundToInt())
+                        }?.second
+                        if (hit !== highlightedTarget) {
+                            highlightedTarget?.alpha = 1f
+                            highlightedTarget = hit
+                            highlightedTarget?.alpha = 0.60f
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (isDraggingCard) {
+                        isDraggingCard = false
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                        onHoldStateChanged(false)
+                        highlightedTarget?.alpha = 1f
+                        highlightedTarget = null
+                        val dropIndex = if (event.actionMasked == MotionEvent.ACTION_UP) {
+                            cardViewsProvider().indexOfFirst { (otherId, otherView) ->
+                                otherId != identity && otherView.getGlobalVisibleRect(rect) &&
+                                    rect.contains(event.rawX.roundToInt(), event.rawY.roundToInt())
+                            }
+                        } else {
+                            -1
+                        }
+                        card.elevation = 0f
+                        card.translationX = 0f
+                        card.translationY = 0f
+                        card.scaleX = 1f
+                        card.scaleY = 1f
+                        card.alpha = 1f
+                        if (dropIndex >= 0 && dropIndex != index) {
+                            card.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            onReordered(dropIndex)
+                        }
+                    }
+                    true
+                }
+                else -> false
+            }
         }
 
-        val leftCol = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                1.08f,
-            ).apply { marginEnd = dp(3) }
+        val nameText = TextView(context).apply {
+            text = stream.channelName?.takeIf { it.isNotBlank() }
+                ?: stream.channelLogin?.takeIf { it.isNotBlank() }
+                ?: stream.id.orEmpty()
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 8.8f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(2)
+            }
         }
 
-        val stepRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(22),
-            ).apply { bottomMargin = dp(2) }
-        }
+        fun makeMiniIcon(iconRes: Int, tint: Int, bgHex: String, strokeColor: Int, onClick: () -> Unit): ImageButton =
+            ImageButton(context).apply {
+                setImageResource(iconRes)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                imageTintList = ColorStateList.valueOf(tint)
+                setPadding(dp(2), dp(2), dp(2), dp(2))
+                background = keycapRipple(
+                    GradientDrawable().apply {
+                        cornerRadius = dp(4).toFloat()
+                        setColor(Color.parseColor(bgHex))
+                        setStroke(dp(1).coerceAtLeast(1), strokeColor)
+                    },
+                )
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(2) }
+                setOnClickListener {
+                    onInteraction()
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onClick()
+                }
+            }
+
+        lateinit var slider: DjFaderView
+        lateinit var muteBtn: ImageButton
+        lateinit var audioOnlyBtn: ImageButton
 
         val pctText = TextView(context).apply {
             text = "${(currentVol * 100f).roundToInt()}%"
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 8.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9f)
             typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
             includeFontPadding = false
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(1) }
+            layoutParams = LinearLayout.LayoutParams(dp(26), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(2)
+            }
         }
-
-        lateinit var slider: VerticalVolumeSliderView
-        lateinit var muteBtn: ImageButton
-        lateinit var audioOnlyBtn: ImageButton
 
         fun syncVolUi(v: Float, updateSlider: Boolean = true) {
             currentVol = v.coerceIn(0f, 1f)
             if (currentVol > 0.01f) lastNonZeroVol = currentVol
-            if (updateSlider) slider.setValue(currentVol)
+            if (updateSlider) slider.setVolume(currentVol)
             pctText.text = "${(currentVol * 100f).roundToInt()}%"
             muteBtn.setImageResource(
                 if (currentVol <= 0.01f) R.drawable.baseline_volume_off_black_24 else R.drawable.baseline_volume_up_black_24,
@@ -980,73 +1247,6 @@ internal object CompactSideStreamDeck {
         }
         registerVolumeUpdater { v -> syncVolUi(v, updateSlider = true) }
 
-        val plusBtn = makeStepButton("+", palette.primary, 22) {
-            val next = (currentVol + VOL_STEP).coerceIn(0f, 1f)
-            viewModel.setAudioVolume(identity, next)
-            syncVolUi(next)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                marginEnd = dp(2)
-            }
-        }
-        val minusBtn = makeStepButton("−", palette.primary, 22) {
-            val next = (currentVol - VOL_STEP).coerceIn(0f, 1f)
-            viewModel.setAudioVolume(identity, next)
-            syncVolUi(next)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-        }
-        stepRow.addView(plusBtn)
-        stepRow.addView(minusBtn)
-
-        slider = VerticalVolumeSliderView(
-            context = context,
-            initialValue = currentVol,
-            palette = palette,
-            onHoldStateChanged = onHoldStateChanged,
-            onValueChanged = { v ->
-                onInteraction()
-                viewModel.setAudioVolume(identity, v)
-                syncVolUi(v, updateSlider = false)
-            },
-        ).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f,
-            ).apply {
-                topMargin = dp(1)
-                bottomMargin = dp(3)
-            }
-        }
-
-        fun makeMiniIcon(iconRes: Int, tint: Int, bgHex: String, strokeColor: Int, onClick: () -> Unit): ImageButton =
-            ImageButton(context).apply {
-                setImageResource(iconRes)
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
-                imageTintList = ColorStateList.valueOf(tint)
-                setPadding(dp(3), dp(3), dp(3), dp(3))
-                background = keycapRipple(
-                    GradientDrawable().apply {
-                        cornerRadius = dp(4).toFloat()
-                        setColor(Color.parseColor(bgHex))
-                        setStroke(dp(1).coerceAtLeast(1), strokeColor)
-                    },
-                )
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-                setOnClickListener {
-                    onInteraction()
-                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    onClick()
-                }
-            }
-
-        val iconsRow1 = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20)).apply {
-                bottomMargin = dp(2)
-            }
-        }
         muteBtn = makeMiniIcon(
             if (currentVol <= 0.01f) R.drawable.baseline_volume_off_black_24 else R.drawable.baseline_volume_up_black_24,
             if (currentVol <= 0.01f) Color.parseColor(COLOR_CRIMSON) else palette.highlight,
@@ -1056,8 +1256,6 @@ internal object CompactSideStreamDeck {
             val next = if (currentVol <= 0.01f) lastNonZeroVol else 0f
             viewModel.setAudioVolume(identity, next)
             syncVolUi(next)
-        }.apply {
-            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(2)
         }
 
         fun refreshAudioOnlyBtn() {
@@ -1090,13 +1288,7 @@ internal object CompactSideStreamDeck {
             refreshAudioOnlyBtn()
             onQualityChanged()
         }
-        iconsRow1.addView(muteBtn)
-        iconsRow1.addView(audioOnlyBtn)
 
-        val iconsRow2 = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20))
-        }
         val expandBtn = makeMiniIcon(
             R.drawable.ic_pref_fullscreen,
             Color.parseColor("#E2E8F0"),
@@ -1104,9 +1296,8 @@ internal object CompactSideStreamDeck {
             ColorUtils.setAlphaComponent(palette.primary, 0x88),
         ) {
             onOpenNormalPlayer()
-        }.apply {
-            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(2)
         }
+
         val removeBtn = makeMiniIcon(
             R.drawable.ic_close,
             Color.parseColor("#FF8AA8"),
@@ -1115,22 +1306,73 @@ internal object CompactSideStreamDeck {
         ) {
             onRemoved()
         }
-        iconsRow2.addView(expandBtn)
-        iconsRow2.addView(removeBtn)
 
-        leftCol.addView(stepRow)
-        leftCol.addView(pctText)
-        leftCol.addView(slider)
-        leftCol.addView(iconsRow1)
-        leftCol.addView(iconsRow2)
+        header.addView(avatarBox)
+        header.addView(nameText)
+        header.addView(muteBtn)
+        header.addView(audioOnlyBtn)
+        header.addView(expandBtn)
+        header.addView(removeBtn)
+        card.addView(header)
 
-        // Right sub-column: 6 stacked Auto-160p pills
-        val rightCol = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
+        // ---------- 2. Compact Horizontal Volume Slider + % ----------
+        val sliderRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
-                0,
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                0.96f,
+                dp(20),
+            ).apply { bottomMargin = dp(2) }
+        }
+        slider = DjFaderView(
+            context = context,
+            initialVolume = currentVol,
+            isCompact = true,
+            onDragStateChanged = onHoldStateChanged,
+            onVolumeChanged = { v ->
+                onInteraction()
+                viewModel.setAudioVolume(identity, v)
+                syncVolUi(v, updateSlider = false)
+            },
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+        sliderRow.addView(slider)
+        sliderRow.addView(pctText)
+        card.addView(sliderRow)
+
+        // ---------- 3. BIG Wide − / + Step Buttons ----------
+        val stepRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                0.86f,
+            ).apply { bottomMargin = dp(3) }
+        }
+        val minusBtn = makeStepButton("−", palette.primary, 0, ViewGroup.LayoutParams.MATCH_PARENT, 16f) {
+            val next = (currentVol - VOL_STEP).coerceIn(0f, 1f)
+            viewModel.setAudioVolume(identity, next)
+            syncVolUi(next)
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3)
+        }
+        val plusBtn = makeStepButton("+", palette.primary, 0, ViewGroup.LayoutParams.MATCH_PARENT, 16f) {
+            val next = (currentVol + VOL_STEP).coerceIn(0f, 1f)
+            viewModel.setAudioVolume(identity, next)
+            syncVolUi(next)
+        }
+        stepRow.addView(minusBtn)
+        stepRow.addView(plusBtn)
+        card.addView(stepRow)
+
+        // ---------- 4. Extra-Tall Full-Width Quality Pills (Auto, 1080, 720, 480, 360, 160) ----------
+        val qualityRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1.20f,
             )
         }
         val pills = mutableListOf<Pair<String?, TextView>>()
@@ -1144,14 +1386,14 @@ internal object CompactSideStreamDeck {
                         GradientDrawable.Orientation.TOP_BOTTOM,
                         intArrayOf(palette.primary, palette.secondary),
                     ).apply {
-                        cornerRadius = dp(4).toFloat()
+                        cornerRadius = dp(5).toFloat()
                         setStroke(dp(1).coerceAtLeast(1), palette.highlight)
                     }
                 } else {
                     GradientDrawable().apply {
-                        cornerRadius = dp(4).toFloat()
+                        cornerRadius = dp(5).toFloat()
                         setColor(Color.parseColor("#880D1120"))
-                        setStroke(dp(1).coerceAtLeast(1), ColorUtils.setAlphaComponent(palette.primary, 0x44))
+                        setStroke(dp(1).coerceAtLeast(1), ColorUtils.setAlphaComponent(palette.primary, 0x55))
                     }
                 }
                 val isBright = ColorUtils.calculateLuminance(palette.primary) > 0.55
@@ -1164,21 +1406,20 @@ internal object CompactSideStreamDeck {
         registerPillUpdater(::stylePills)
 
         (listOf<String?>(null) + STANDARD_QUALITIES).forEachIndexed { qIdx, qVal ->
-            val label = qVal ?: autoLabel
             val pill = TextView(context).apply {
-                text = label
-                setTextSize(TypedValue.COMPLEX_UNIT_DIP, if (totalStreams >= 4) 7.5f else 9f)
+                text = shortQualityLabel(qVal, autoLabel)
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 8.8f)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 includeFontPadding = false
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
                     0,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
                     1f,
                 ).apply {
-                    if (qIdx > 0) topMargin = dp(2)
+                    if (qIdx > 0) marginStart = dp(2)
                 }
                 setOnClickListener {
                     onInteraction()
@@ -1189,12 +1430,9 @@ internal object CompactSideStreamDeck {
                 }
             }
             pills.add(qVal to pill)
-            rightCol.addView(pill)
+            qualityRow.addView(pill)
         }
-
-        body.addView(leftCol)
-        body.addView(rightCol)
-        pillar.addView(body)
+        card.addView(qualityRow)
 
         fun applyPalette(next: StreamerPalette) {
             palette = next
@@ -1216,24 +1454,24 @@ internal object CompactSideStreamDeck {
             ).apply {
                 cornerRadius = dp(8).toFloat()
             }
-            pillar.background = LayerDrawable(arrayOf(border, fill)).apply {
+            card.background = LayerDrawable(arrayOf(border, fill)).apply {
                 val inset = dp(1).coerceAtLeast(1)
                 setLayerInset(1, inset, inset, inset, inset)
             }
-            slotLabel.setTextColor(next.highlight)
+            nameText.setTextColor(next.highlight)
             pctText.setTextColor(next.highlight)
-            slider.setPalette(next)
+            slider.setAccentPalette(next.primary, next.secondary, next.highlight)
             fun restyleStep(tv: TextView) {
                 tv.background = keycapRipple(
                     GradientDrawable(
                         GradientDrawable.Orientation.TOP_BOTTOM,
                         intArrayOf(
-                            ColorUtils.setAlphaComponent(next.primary, 0x45),
+                            ColorUtils.setAlphaComponent(next.primary, 0x4E),
                             ColorUtils.setAlphaComponent(next.secondary, 0x22),
                         ),
                     ).apply {
-                        cornerRadius = dp(5).toFloat()
-                        setStroke(dp(1).coerceAtLeast(1), ColorUtils.setAlphaComponent(next.highlight, 0xC8))
+                        cornerRadius = dp(6).toFloat()
+                        setStroke(dp(1).coerceAtLeast(1), ColorUtils.setAlphaComponent(next.highlight, 0xD8))
                     },
                 )
             }
@@ -1245,8 +1483,11 @@ internal object CompactSideStreamDeck {
 
         registerPaletteApplier(::applyPalette)
         applyPalette(initialPalette)
-        return pillar
+        return card
     }
+
+    private fun shortQualityLabel(qVal: String?, autoLabel: String): String =
+        qVal?.removeSuffix("p") ?: autoLabel
 
     private fun makeGlassRect(
         cornerRadiusPx: Float,
@@ -1269,203 +1510,32 @@ internal object CompactSideStreamDeck {
     )
 }
 
-/**
- * Glowing vertical volume slider with dual-tone neon streamer gradient,
- * outer bloom, luminous pill thumb, and haptic feedback.
- */
-@SuppressLint("ViewConstructor")
-private class VerticalVolumeSliderView(
-    context: Context,
-    initialValue: Float,
-    private var palette: StreamerPalette,
-    private val onHoldStateChanged: (Boolean) -> Unit,
-    private val onValueChanged: (Float) -> Unit,
-) : View(context) {
-    private val density = resources.displayMetrics.density
-    private var value = initialValue.coerceIn(0f, 1f)
-    private var isDragging = false
-    private var lastHapticBucket = (value * 10f).roundToInt()
-
-    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#880A0D18")
-    }
-    private val trackStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = dp(0.9f)
-    }
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val thumbGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val thumbFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val thumbStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = dp(1.5f)
-    }
-    private val thumbCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-    }
-    private val rect = RectF()
-    private val thumbRect = RectF()
-
-    init {
-        isClickable = true
-        isFocusable = true
-        refreshColors()
-    }
-
-    fun setPalette(next: StreamerPalette) {
-        palette = next
-        refreshColors()
-        invalidate()
-    }
-
-    fun setValue(next: Float) {
-        if (isDragging) return
-        val clamped = next.coerceIn(0f, 1f)
-        if (clamped != value) {
-            value = clamped
-            invalidate()
-        }
-    }
-
-    private fun refreshColors() {
-        trackStrokePaint.color = ColorUtils.setAlphaComponent(palette.primary, 0x66)
-        glowPaint.color = ColorUtils.setAlphaComponent(palette.primary, 0x44)
-        thumbGlowPaint.color = ColorUtils.setAlphaComponent(palette.highlight, 0x66)
-        thumbFillPaint.color = ColorUtils.blendARGB(palette.primary, Color.BLACK, 0.72f)
-        thumbStrokePaint.color = palette.highlight
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
-
-        val cx = w / 2f
-        val top = dp(7f)
-        val bottom = (h - dp(7f)).coerceAtLeast(top + dp(12f))
-        val span = (bottom - top).coerceAtLeast(1f)
-        val trackHalfW = dp(3.2f)
-
-        rect.set(cx - trackHalfW, top, cx + trackHalfW, bottom)
-        canvas.drawRoundRect(rect, trackHalfW, trackHalfW, trackPaint)
-        canvas.drawRoundRect(rect, trackHalfW, trackHalfW, trackStrokePaint)
-
-        val thumbY = bottom - value * span
-        if (value > 0.01f) {
-            rect.set(cx - trackHalfW - dp(3f), thumbY, cx + trackHalfW + dp(3f), bottom)
-            canvas.drawRoundRect(rect, dp(6f), dp(6f), glowPaint)
-
-            fillPaint.shader = LinearGradient(
-                cx, bottom, cx, top,
-                intArrayOf(palette.secondary, palette.primary, palette.highlight),
-                null,
-                Shader.TileMode.CLAMP,
-            )
-            rect.set(cx - trackHalfW, thumbY, cx + trackHalfW, bottom)
-            canvas.drawRoundRect(rect, trackHalfW, trackHalfW, fillPaint)
-        }
-
-        val thumbW = (w * 0.72f).coerceIn(dp(16f), dp(26f))
-        val thumbH = dp(9f)
-        thumbRect.set(
-            cx - thumbW / 2f,
-            (thumbY - thumbH / 2f).coerceIn(top - dp(2f), bottom - thumbH + dp(2f)),
-            cx + thumbW / 2f,
-            (thumbY + thumbH / 2f).coerceIn(top + thumbH - dp(2f), bottom + dp(2f)),
-        )
-        canvas.drawRoundRect(
-            RectF(thumbRect.left - dp(2f), thumbRect.top - dp(2f), thumbRect.right + dp(2f), thumbRect.bottom + dp(2f)),
-            dp(5f),
-            dp(5f),
-            thumbGlowPaint,
-        )
-        canvas.drawRoundRect(thumbRect, dp(4.5f), dp(4.5f), thumbFillPaint)
-        canvas.drawRoundRect(thumbRect, dp(4.5f), dp(4.5f), thumbStrokePaint)
-        canvas.drawRoundRect(
-            RectF(cx - thumbW * 0.24f, thumbRect.centerY() - dp(0.9f), cx + thumbW * 0.24f, thumbRect.centerY() + dp(0.9f)),
-            dp(1f),
-            dp(1f),
-            thumbCorePaint,
-        )
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                parent?.requestDisallowInterceptTouchEvent(true)
-                isDragging = true
-                onHoldStateChanged(true)
-                updateFromY(event.y)
-                return true
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (isDragging) updateFromY(event.y)
-                return true
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (isDragging) {
-                    isDragging = false
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                    onHoldStateChanged(false)
-                }
-                return true
-            }
-        }
-        return super.onTouchEvent(event)
-    }
-
-    private fun updateFromY(y: Float) {
-        val top = dp(7f)
-        val bottom = (height.toFloat() - dp(7f)).coerceAtLeast(top + dp(12f))
-        val norm = (1f - (y - top) / (bottom - top)).coerceIn(0f, 1f)
-        val snapped = when {
-            norm < 0.03f -> 0f
-            norm > 0.97f -> 1f
-            else -> norm
-        }
-        if (snapped != value) {
-            value = snapped
-            val bucket = (value * 10f).roundToInt()
-            if (bucket != lastHapticBucket) {
-                lastHapticBucket = bucket
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            }
-            invalidate()
-            onValueChanged(value)
-        }
-    }
-
-    private fun dp(v: Float): Float = v * density
-}
-
-/** Slim vertical rail button with icon + crisp rotated label. */
+/** Slim vertical rail button with icon + crisp rotated label (or centered icon for close X). */
 @SuppressLint("ViewConstructor")
 private class VerticalRailButton(
     context: Context,
     private val label: String,
     iconRes: Int?,
     private val drawMoonIcon: Boolean,
+    private val iconOnly: Boolean,
     @ColorInt private val accentColor: Int,
     @ColorInt topColor: Int,
     @ColorInt bottomColor: Int,
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val icon = iconRes?.let { ContextCompat.getDrawable(context, it)?.mutate() }?.apply {
-        setTint(ColorUtils.blendARGB(accentColor, Color.WHITE, 0.3f))
+        setTint(ColorUtils.blendARGB(accentColor, Color.WHITE, 0.35f))
     }
     private val moonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ColorUtils.blendARGB(accentColor, Color.WHITE, 0.3f)
+        color = ColorUtils.blendARGB(accentColor, Color.WHITE, 0.35f)
         style = Paint.Style.FILL
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ColorUtils.blendARGB(accentColor, Color.WHITE, 0.65f)
-        textSize = dp(7.4f)
+        color = ColorUtils.blendARGB(accentColor, Color.WHITE, 0.72f)
+        textSize = dp(7.6f)
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
-        letterSpacing = 0.07f
+        letterSpacing = 0.06f
     }
 
     init {
@@ -1478,7 +1548,7 @@ private class VerticalRailButton(
                 intArrayOf(topColor, bottomColor),
             ).apply {
                 cornerRadius = dp(7f)
-                setStroke(dp(1f).toInt().coerceAtLeast(1), ColorUtils.setAlphaComponent(accentColor, 0xCC))
+                setStroke(dp(1f).toInt().coerceAtLeast(1), ColorUtils.setAlphaComponent(accentColor, 0xD0))
             },
             null,
         )
@@ -1489,6 +1559,15 @@ private class VerticalRailButton(
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
+
+        if (iconOnly) {
+            val iconSize = dp(16f).toInt()
+            val left = ((w - iconSize) / 2f).toInt()
+            val top = ((h - iconSize) / 2f).toInt()
+            icon?.setBounds(left, top, left + iconSize, top + iconSize)
+            icon?.draw(canvas)
+            return
+        }
 
         val iconSize = dp(12f).toInt()
         val iconTop = dp(5f).toInt()
@@ -1508,8 +1587,8 @@ private class VerticalRailButton(
             icon?.draw(canvas)
         }
 
-        val textAreaTop = iconTop + iconSize + dp(3f)
-        val textCenterY = (textAreaTop + h - dp(4f)) / 2f
+        val textAreaTop = iconTop + iconSize + dp(2f)
+        val textCenterY = (textAreaTop + h - dp(3f)) / 2f
         canvas.save()
         canvas.translate(w / 2f, textCenterY)
         canvas.rotate(-90f)

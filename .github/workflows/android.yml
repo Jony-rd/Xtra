@@ -2,7 +2,7 @@ name: Build XtraTerrestrial ARM64
 on:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -24,10 +24,16 @@ jobs:
           set -euo pipefail
           read -r version base_version_code <<< "$(./gradlew -q :app:printVersionInfo)"
           version_code=$((base_version_code + GITHUB_RUN_NUMBER))
+          build_number="$GITHUB_RUN_NUMBER"
+          release_tag="v${version}-build.${build_number}"
           echo "version_name=$version" >> "$GITHUB_OUTPUT"
           echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
+          echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
           echo "Version: $version"
           echo "Version code: $version_code"
+          echo "Build number: $build_number"
+          echo "Release tag: $release_tag"
       - name: Get Twitch public client ID
         id: twitch
         shell: bash
@@ -45,6 +51,7 @@ jobs:
           set -euo pipefail
           ./gradlew --no-daemon :app:assembleRelease \
             "-PciVersionCode=${{ steps.version.outputs.version_code }}" \
+            "-PciBuildNumber=${{ steps.version.outputs.build_number }}" \
             "-PtwitchPublicClientId=${{ steps.twitch.outputs.client_id }}"
       - name: Show generated APK
         shell: bash
@@ -55,7 +62,8 @@ jobs:
             -type f \
             -name "*.apk" \
             -print
-      - name: Verify exactly one ARM64 APK
+      - name: Verify and prepare ARM64 APK
+        id: apk
         shell: bash
         run: |
           set -euo pipefail
@@ -71,12 +79,30 @@ jobs:
             printf '%s\n' "${apks[@]}"
             exit 1
           fi
-          echo "ARM64 APK:"
-          echo "${apks[0]}"
+          target="app/build/outputs/apk/release/app-arm64-v8a-release.apk"
+          if [[ "${apks[0]}" != "$target" ]]; then
+            cp -f "${apks[0]}" "$target"
+          fi
+          echo "apk_path=$target" >> "$GITHUB_OUTPUT"
+          echo "ARM64 APK ready: $target"
+      - name: Publish GitHub Release for in-app updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ steps.version.outputs.release_tag }}"
+          title="XtraTerrestrial v${{ steps.version.outputs.version_name }} (build ${{ steps.version.outputs.build_number }})"
+          notes="Automated ARM64 build #${{ steps.version.outputs.build_number }} (versionCode ${{ steps.version.outputs.version_code }})."
+          gh release create "$tag" "${{ steps.apk.outputs.apk_path }}" \
+            --target "${{ github.sha }}" \
+            --title "$title" \
+            --notes "$notes" \
+            --latest
       - name: Upload ARM64 APK
         uses: actions/upload-artifact@v4
         with:
           name: XtraTerrestrial-arm64
-          path: app/build/outputs/apk/release/*arm64-v8a*.apk
+          path: ${{ steps.apk.outputs.apk_path }}
           if-no-files-found: error
           retention-days: 14
