@@ -1101,19 +1101,21 @@ internal object CompactSideStreamDeck {
             clipToPadding = false
         }
 
-        // ---------- 1. Ultra-slim 1-line Header: [Avatar+dot] [Name] [mute][audio][expand][X] ----------
+        // ---------- 1. Slim 1-line Header: [Avatar+dot] [Name] [mute][audio][expand][X] ----------
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(21),
+                dp(if (isWideCard) 26 else 24),
             ).apply { bottomMargin = dp(2) }
         }
 
         // Draggable avatar container with live/buffering status dot
+        val avatarBoxSize = if (isWideCard) 24 else 22
+        val avatarSize = if (isWideCard) 22 else 20
         val avatarBox = FrameLayout(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(3) }
+            layoutParams = LinearLayout.LayoutParams(dp(avatarBoxSize), dp(avatarBoxSize)).apply { marginEnd = dp(4) }
             contentDescription = "Drag to reorder stream"
         }
         val avatar = ImageView(context).apply {
@@ -1124,11 +1126,11 @@ internal object CompactSideStreamDeck {
                     outline.setOval(0, 0, view.width, view.height)
                 }
             }
-            layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(avatarSize), dp(avatarSize), Gravity.CENTER)
             loadStreamProfileImage(context, this, stream)
         }
         val healthDot = View(context).apply {
-            layoutParams = FrameLayout.LayoutParams(dp(6), dp(6), Gravity.BOTTOM or Gravity.END)
+            layoutParams = FrameLayout.LayoutParams(dp(7), dp(7), Gravity.BOTTOM or Gravity.END)
         }
         fun updateHealthDot(health: MultiviewLiveHealth?) {
             val dotColor = when {
@@ -1219,13 +1221,13 @@ internal object CompactSideStreamDeck {
             text = stream.channelName?.takeIf { it.isNotBlank() }
                 ?: stream.channelLogin?.takeIf { it.isNotBlank() }
                 ?: stream.id.orEmpty()
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 8.8f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, if (isWideCard) 14f else 12.5f)
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(2)
+                marginEnd = dp(3)
             }
         }
 

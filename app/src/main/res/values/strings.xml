@@ -1898,9 +1898,9 @@ Tap to search everywhere</string>
     <string name="live_notifications_battery_optimization_optimized">Android may pause network access during deep sleep. Tap to ask Android to allow unrestricted battery use for Xtra.</string>
     <string name="notification_vip_live_channel_title">VIP live alerts</string>
     <string name="notification_vip_island_channel_title">VIP live island</string>
-    <string name="vip_live_notification_title">★ VIP · %s is live</string>
+    <string name="vip_live_notification_title">%s is live</string>
     <string name="vip_live_notification_chip">LIVE · %s</string>
-    <string name="vip_live_notification_badge">★ VIP LIVE</string>
+    <string name="vip_live_notification_badge">LIVE</string>
     <string name="vip_live_notification_unpin">Unpin</string>
     <string name="settings_vip_live_alerts">VIP live alerts</string>
     <string name="vip_streamers_manage_title">VIP streamers (%1$d/%2$d)</string>

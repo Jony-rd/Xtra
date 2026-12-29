@@ -725,6 +725,7 @@ class LiveNotificationNotifier(private val context: Context) {
             accentPrimary = palette.primary,
             accentHighlight = palette.highlight,
             avatarBitmap = colorfulAvatar,
+            accentSecondary = palette.secondary,
         )
         val openIntent = Intent().apply {
             setClassName(context, MainActivity::class.java.name)
@@ -748,7 +749,7 @@ class LiveNotificationNotifier(private val context: Context) {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notification = NotificationCompat.Builder(context, vipIslandChannelId)
-            .setSmallIcon(R.drawable.ic_vip_star)
+            .setSmallIcon(R.drawable.notification_icon)
             .setColor(palette.primary)
             .setColorized(false) // Required for Android 16 promoted ongoing eligibility
             .setContentTitle(title)
@@ -765,7 +766,7 @@ class LiveNotificationNotifier(private val context: Context) {
             .setContentIntent(contentPending)
             .addAction(
                 NotificationCompat.Action.Builder(
-                    R.drawable.ic_vip_star,
+                    R.drawable.ic_close,
                     context.getString(R.string.vip_live_notification_unpin),
                     unpinPending,
                 ).build(),

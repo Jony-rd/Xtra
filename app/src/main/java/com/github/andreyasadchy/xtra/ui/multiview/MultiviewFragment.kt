@@ -1426,8 +1426,8 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             binding.controlsOverlay.minimumHeight = targetHeight
         }
         val backLp = binding.backButton.layoutParams as? ViewGroup.MarginLayoutParams
-        if (backLp != null && backLp.marginEnd != dp(12)) {
-            backLp.marginEnd = dp(12)
+        if (backLp != null && backLp.marginEnd != 0) {
+            backLp.marginEnd = 0
             binding.backButton.layoutParams = backLp
         }
         val showFlipButtons = isEffectiveLandscape() &&
@@ -1470,7 +1470,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     private fun setToolbarButtonSize(sizeDp: Int) {
         val sizePx = dp(sizeDp)
         val flipWidthPx = (sizePx * 0.43f).roundToInt()
-        val sdSideWidthPx = (sizePx * 0.50f).roundToInt()
+        val sdSideWidthPx = (sizePx * 0.72f).roundToInt()
         val p = dp(if (sizeDp >= 56) 3 else 2)
         val inChatHeader = sizeDp < 56
         if (inChatHeader) {
@@ -1793,20 +1793,28 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     }
 
     fun calculateGridAspectRatio(): android.util.Rational {
-        if (latestState.layoutMode == MultiviewLayoutMode.FOCUS && latestState.streams.size > 1 && pipEnteredFromPortrait) {
-            val bottomCount = (latestState.streams.size - 1).coerceAtLeast(1)
-            val ratioHeightToWidth = (9f / 16f) * (1f + 1f / bottomCount)
-            val widthToHeight = 1f / ratioHeightToWidth
-            val clamped = widthToHeight.coerceIn(1f / 2.38f, 2.38f)
-            return android.util.Rational((clamped * 1000).toInt(), 1000)
+        if (latestState.streams.isNotEmpty()) {
+            val plan = MultiviewLayoutManager.plan(
+                identities = latestState.identities,
+                activeIdentity = latestState.activeIdentity,
+                mode = latestState.layoutMode,
+                focusedIdentity = latestState.focusedIdentity,
+                landscape = false,
+                chatVisible = false,
+                fillVideo = latestState.fillVideo,
+            )
+            val heightToWidth = plan.portraitHeightWidthRatio
+            if (heightToWidth > 0f && heightToWidth.isFinite()) {
+                val widthToHeight = (1f / heightToWidth).coerceIn(1f / 2.38f, 2.38f)
+                return android.util.Rational((widthToHeight * 1000).toInt(), 1000)
+            }
         }
         val vg = _binding?.videoGrid
         val w = vg?.width ?: 0
         val h = vg?.height ?: 0
         if (w > 0 && h > 0) {
-            val ratio = w.toFloat() / h.toFloat()
-            val clamped = ratio.coerceIn(1f / 2.38f, 2.38f)
-            return android.util.Rational((clamped * 1000).toInt(), 1000)
+            val ratio = (w.toFloat() / h.toFloat()).coerceIn(1f / 2.38f, 2.38f)
+            return android.util.Rational((ratio * 1000).toInt(), 1000)
         }
         val streamCount = latestState.streams.size
         return if (streamCount == 1) android.util.Rational(16, 9) else android.util.Rational(1, 1)
@@ -1815,6 +1823,14 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     fun getVideoGridRect(): android.graphics.Rect? {
         val vg = _binding?.videoGrid ?: return null
         if (vg.width <= 0 || vg.height <= 0) return null
+        // Skip sourceRectHint when entering PiP from a mismatched container ratio
+        // (e.g. wide landscape or square floating window) so Android doesn't crop
+        // or animate around letterbox black bars.
+        val currentRatio = vg.width.toFloat() / vg.height.toFloat()
+        val targetRatio = calculateGridAspectRatio().toFloat()
+        if (targetRatio <= 0f || kotlin.math.abs(currentRatio - targetRatio) / targetRatio > 0.10f) {
+            return null
+        }
         val location = IntArray(2)
         vg.getLocationOnScreen(location)
         return android.graphics.Rect(location[0], location[1], location[0] + vg.width, location[1] + vg.height)
@@ -1824,7 +1840,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         if (_binding == null) return
         MultiviewStreamDeckDialog.dismiss()
         swipeGestureController?.endSession(restoreBrightness = true)
-        pipEnteredFromPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        pipEnteredFromPortrait = latestState.streams.isNotEmpty()
         setControlsOverlayVisible(false)
         slotViews.values.forEach { it.setControlsVisible(false) }
         binding.chatContainer.isVisible = false
@@ -1839,6 +1855,9 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         if (isInPictureInPictureMode) {
             MultiviewStreamDeckDialog.dismiss()
             swipeGestureController?.endSession(restoreBrightness = true)
+            if (latestState.streams.isNotEmpty()) {
+                pipEnteredFromPortrait = true
+            }
             viewModel.onStart()
             setControlsOverlayVisible(false)
             slotViews.values.forEach { it.setControlsVisible(false) }

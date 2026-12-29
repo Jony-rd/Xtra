@@ -26,6 +26,7 @@ internal object LiveIslandHelper {
     private const val MIUI_FOCUS_PARAM = "miui.focus.param"
     private const val MIUI_FOCUS_PIC_AVATAR = "miui.focus.pic_avatar"
     private const val MIUI_FOCUS_PIC_DROP = "miui.focus.pic_drop"
+    private const val MIUI_FOCUS_PIC_BADGE = "miui.focus.pic_badge"
 
     /**
      * Renders a vibrant circular icon with a gradient neon ring in the streamer's or
@@ -149,15 +150,22 @@ internal object LiveIslandHelper {
         accentPrimary: Int,
         accentHighlight: Int,
         avatarBitmap: Bitmap?,
+        accentSecondary: Int = accentPrimary,
     ) {
         runCatching {
+            val blendedAccent = ColorUtils.blendARGB(accentPrimary, accentSecondary, 0.35f)
+            val barBgColor = ColorUtils.blendARGB(blendedAccent, Color.parseColor("#FF0B0E18"), 0.24f)
             val primaryHex = LiveUpdateLogic.formatAccentHex(accentPrimary)
             val highlightHex = LiveUpdateLogic.formatAccentHex(accentHighlight)
+            val barBgHex = LiveUpdateLogic.formatAccentHex(barBgColor)
             val islandObj = JSONObject().apply {
                 put("islandProperty", 1)
+                put("bgColor", barBgHex)
+                put("highlightColor", primaryHex)
                 put(
                     "bigIslandArea",
                     JSONObject().apply {
+                        put("bgColor", barBgHex)
                         put(
                             "imageTextInfoLeft",
                             JSONObject().apply {
@@ -173,7 +181,7 @@ internal object LiveIslandHelper {
                                     "textInfo",
                                     JSONObject().apply {
                                         put("title", chipLabel)
-                                        put("color", highlightHex)
+                                        put("color", "#FFFFFF")
                                     },
                                 )
                             },
@@ -186,7 +194,7 @@ internal object LiveIslandHelper {
                                     "textInfo",
                                     JSONObject().apply {
                                         put("title", "LIVE")
-                                        put("color", "#FF2D55")
+                                        put("color", highlightHex)
                                     },
                                 )
                             },
@@ -196,6 +204,8 @@ internal object LiveIslandHelper {
                 put(
                     "smallIslandArea",
                     JSONObject().apply {
+                        put("bgColor", barBgHex)
+                        put("highlightColor", primaryHex)
                         put(
                             "picInfo",
                             JSONObject().apply {
@@ -212,6 +222,7 @@ internal object LiveIslandHelper {
                 put("ticker", title)
                 put("aodTitle", chipLabel)
                 put("enableFloat", true)
+                put("bgColor", barBgHex)
                 put("param_island", islandObj)
                 put(
                     "baseInfo",
@@ -219,6 +230,7 @@ internal object LiveIslandHelper {
                         put("type", 2)
                         put("title", title)
                         put("content", subtitle)
+                        put("bgColor", barBgHex)
                         put("subContentColor", highlightHex)
                         put("colorTitle", "#FFFFFF")
                         put("picture", MIUI_FOCUS_PIC_AVATAR)
@@ -228,7 +240,7 @@ internal object LiveIslandHelper {
                     "hintInfo",
                     JSONObject().apply {
                         put("type", 1)
-                        put("title", "VIP LIVE")
+                        put("title", "LIVE")
                         put("colorTitle", "#FFFFFF")
                         put("colorBg", primaryHex)
                     },
@@ -237,6 +249,121 @@ internal object LiveIslandHelper {
             extras.putString(MIUI_FOCUS_PARAM, JSONObject().put("param_v2", paramV2).toString())
             if (avatarBitmap != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 extras.putParcelable(MIUI_FOCUS_PIC_AVATAR, Icon.createWithBitmap(avatarBitmap))
+            }
+        }
+    }
+
+    /**
+     * Attaches Xiaomi HyperOS Focus / Super Island extras for a new free Twitch badge alert,
+     * coloring the whole bar with a vibrant badge palette (no star icon).
+     */
+    fun applyHyperOsBadgeIslandExtras(
+        extras: Bundle,
+        title: String,
+        subtitle: String,
+        chipLabel: String,
+        accentPrimary: Int,
+        accentSecondary: Int,
+        accentHighlight: Int,
+        badgeBitmap: Bitmap?,
+    ) {
+        runCatching {
+            val blendedAccent = ColorUtils.blendARGB(accentPrimary, accentSecondary, 0.38f)
+            val barBgColor = ColorUtils.blendARGB(blendedAccent, Color.parseColor("#FF0B0E18"), 0.22f)
+            val primaryHex = LiveUpdateLogic.formatAccentHex(accentPrimary)
+            val highlightHex = LiveUpdateLogic.formatAccentHex(accentHighlight)
+            val barBgHex = LiveUpdateLogic.formatAccentHex(barBgColor)
+            val islandObj = JSONObject().apply {
+                put("islandProperty", 1)
+                put("bgColor", barBgHex)
+                put("highlightColor", primaryHex)
+                put(
+                    "bigIslandArea",
+                    JSONObject().apply {
+                        put("bgColor", barBgHex)
+                        put(
+                            "imageTextInfoLeft",
+                            JSONObject().apply {
+                                put("type", 1)
+                                put(
+                                    "picInfo",
+                                    JSONObject().apply {
+                                        put("type", 1)
+                                        put("pic", MIUI_FOCUS_PIC_BADGE)
+                                    },
+                                )
+                                put(
+                                    "textInfo",
+                                    JSONObject().apply {
+                                        put("title", chipLabel)
+                                        put("color", "#FFFFFF")
+                                    },
+                                )
+                            },
+                        )
+                        put(
+                            "imageTextInfoRight",
+                            JSONObject().apply {
+                                put("type", 2)
+                                put(
+                                    "textInfo",
+                                    JSONObject().apply {
+                                        put("title", "NEW")
+                                        put("color", highlightHex)
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+                put(
+                    "smallIslandArea",
+                    JSONObject().apply {
+                        put("bgColor", barBgHex)
+                        put("highlightColor", primaryHex)
+                        put(
+                            "picInfo",
+                            JSONObject().apply {
+                                put("type", 1)
+                                put("pic", MIUI_FOCUS_PIC_BADGE)
+                            },
+                        )
+                    },
+                )
+            }
+            val paramV2 = JSONObject().apply {
+                put("business", "xtra_badge_alert")
+                put("updatable", true)
+                put("ticker", title)
+                put("aodTitle", chipLabel)
+                put("enableFloat", true)
+                put("bgColor", barBgHex)
+                put("param_island", islandObj)
+                put(
+                    "baseInfo",
+                    JSONObject().apply {
+                        put("type", 2)
+                        put("title", title)
+                        put("content", subtitle)
+                        put("bgColor", barBgHex)
+                        put("subContentColor", highlightHex)
+                        put("colorTitle", "#FFFFFF")
+                        put("picture", MIUI_FOCUS_PIC_BADGE)
+                    },
+                )
+                put(
+                    "hintInfo",
+                    JSONObject().apply {
+                        put("type", 1)
+                        put("title", "FREE BADGE")
+                        put("colorTitle", "#FFFFFF")
+                        put("colorBg", primaryHex)
+                    },
+                )
+            }
+            extras.putString(MIUI_FOCUS_PARAM, JSONObject().put("param_v2", paramV2).toString())
+            if (badgeBitmap != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                extras.putParcelable(MIUI_FOCUS_PIC_BADGE, Icon.createWithBitmap(badgeBitmap))
             }
         }
     }
