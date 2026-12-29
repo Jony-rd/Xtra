@@ -10,35 +10,30 @@ import org.junit.Test
 class VipStreamerStoreTest {
 
     @Test
-    fun upsertSupportsUpToThreeVipsAndReturnsLimitReachedForFourth() {
+    fun upsertSupportsUpToSixVipsAndReturnsLimitReachedForSeventh() {
         var list = emptyList<VipStreamerEntry>()
 
-        val first = VipStreamerStore.upsertVipStreamer(
-            list,
-            VipStreamerEntry(channelId = "1", channelLogin = "xqc", channelName = "xQc", addedAtMs = 100L),
-        )
-        assertTrue(first is VipUpsertResult.Success)
-        list = (first as VipUpsertResult.Success).entries
+        for (i in 1..6) {
+            val added = VipStreamerStore.upsertVipStreamer(
+                list,
+                VipStreamerEntry(
+                    channelId = i.toString(),
+                    channelLogin = "streamer$i",
+                    channelName = "Streamer $i",
+                    addedAtMs = i * 100L,
+                ),
+            )
+            assertTrue(added is VipUpsertResult.Success)
+            list = (added as VipUpsertResult.Success).entries
+        }
+        assertEquals(6, list.size)
 
-        val second = VipStreamerStore.upsertVipStreamer(
+        val seventh = VipStreamerStore.upsertVipStreamer(
             list,
-            VipStreamerEntry(channelId = "2", channelLogin = "forsen", channelName = "forsen", addedAtMs = 200L),
+            VipStreamerEntry(channelId = "7", channelLogin = "lirik", channelName = "LIRIK", addedAtMs = 700L),
         )
-        list = (second as VipUpsertResult.Success).entries
-
-        val third = VipStreamerStore.upsertVipStreamer(
-            list,
-            VipStreamerEntry(channelId = "3", channelLogin = "caedrel", channelName = "Caedrel", addedAtMs = 300L),
-        )
-        list = (third as VipUpsertResult.Success).entries
-        assertEquals(3, list.size)
-
-        val fourth = VipStreamerStore.upsertVipStreamer(
-            list,
-            VipStreamerEntry(channelId = "4", channelLogin = "lirik", channelName = "LIRIK", addedAtMs = 400L),
-        )
-        assertTrue(fourth is VipUpsertResult.LimitReached)
-        assertEquals(list, (fourth as VipUpsertResult.LimitReached).existing)
+        assertTrue(seventh is VipUpsertResult.LimitReached)
+        assertEquals(list, (seventh as VipUpsertResult.LimitReached).existing)
     }
 
     @Test

@@ -1904,10 +1904,10 @@ Tap to search everywhere</string>
     <string name="vip_live_notification_unpin">Unpin</string>
     <string name="settings_vip_live_alerts">VIP live alerts</string>
     <string name="vip_streamers_manage_title">VIP streamers (%1$d/%2$d)</string>
-    <string name="vip_streamers_manage_summary_empty">Pick up to 3 favorite streamers for custom styled alerts, separate sound, and notch island chip</string>
+    <string name="vip_streamers_manage_summary_empty">Pick up to 6 favorite streamers for custom styled alerts, separate sound, and notch island chip</string>
     <string name="vip_streamers_manage_summary_filled">%1$s (%2$d/%3$d)</string>
     <string name="vip_streamers_dialog_subtitle">VIPs get a custom profile-banner alert card, a dedicated sound channel, and stay pinned at the top.</string>
-    <string name="vip_streamers_empty_card">No VIP streamers yet. Add up to 3 favorite channels so you never miss when they go live.</string>
+    <string name="vip_streamers_empty_card">No VIP streamers yet. Add up to 6 favorite channels so you never miss when they go live.</string>
     <string name="vip_streamers_add">Add VIP streamer</string>
     <string name="vip_streamers_add_hint">Search or enter Twitch username (e.g. xqc)</string>
     <string name="vip_streamers_add_from_follows">Or pick from your followed channels</string>
@@ -1916,7 +1916,7 @@ Tap to search everywhere</string>
     <string name="vip_streamers_test_alert">Test alert</string>
     <string name="vip_streamers_open_channel">Channel</string>
     <string name="vip_streamers_slot_badge">★ VIP</string>
-    <string name="vip_streamers_replace_title">VIP list is full (3/3)</string>
+    <string name="vip_streamers_replace_title">VIP list is full (6/6)</string>
     <string name="vip_streamers_replace_message">Choose a VIP streamer to replace with %s:</string>
     <string name="vip_streamers_added">%s added to VIP live alerts</string>
     <string name="vip_streamers_removed">%s removed from VIP live alerts</string>

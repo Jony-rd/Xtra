@@ -336,22 +336,23 @@ class MultiviewSlotView(context: Context) : FrameLayout(context) {
         val subline = binding.streamMetaSubline.text?.toString().orEmpty()
 
         var sizeDp = when {
-            widthDp >= 420f -> 9.6f
-            widthDp >= 300f -> 8.6f
-            widthDp >= 210f -> 7.6f
-            else -> 6.6f
+            widthDp >= 420f -> 14.5f
+            widthDp >= 300f -> 12.8f
+            widthDp >= 210f -> 10.2f
+            else -> 8.0f
         }
         val minSizeDp = 4.5f
         while (sizeDp > minSizeDp) {
-            val avgCharWidthDp = sizeDp * 0.56f
+            val avgCharWidthDp = sizeDp * 0.54f
             val charsPerLine = (widthDp / avgCharWidthDp).coerceAtLeast(12f)
             val headlineLines = if (headline.isEmpty()) 0 else ceil(headline.length / charsPerLine).toInt().coerceAtLeast(1)
-            val sublineLines = if (subline.isEmpty()) 0 else ceil(subline.length / (charsPerLine * 1.06f)).toInt().coerceAtLeast(1)
-            val estimatedHeightDp = (headlineLines * sizeDp * 1.24f) + (sublineLines * (sizeDp - 0.5f).coerceAtLeast(4.2f) * 1.22f) + 6f
+            val sublineLines = if (subline.isEmpty()) 0 else ceil(subline.length / (charsPerLine * 1.08f)).toInt().coerceAtLeast(1)
+            val subCandidate = (sizeDp - 1.2f).coerceAtLeast(4.2f)
+            val estimatedHeightDp = (headlineLines * sizeDp * 1.24f) + (sublineLines * subCandidate * 1.22f) + 6f
             if (estimatedHeightDp <= maxMetaHeightDp) break
             sizeDp = (sizeDp - 0.4f).coerceAtLeast(minSizeDp)
         }
-        val subSizeDp = (sizeDp - 0.6f).coerceAtLeast(4.2f)
+        val subSizeDp = (sizeDp - 1.2f).coerceAtLeast(4.2f)
         binding.streamMetaHeadline.setTextSize(TypedValue.COMPLEX_UNIT_DIP, sizeDp)
         binding.streamMetaSubline.setTextSize(TypedValue.COMPLEX_UNIT_DIP, subSizeDp)
     }

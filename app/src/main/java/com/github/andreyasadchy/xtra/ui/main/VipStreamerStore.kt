@@ -30,7 +30,7 @@ sealed interface VipUpsertResult {
 }
 
 object VipStreamerStore {
-    const val MAX_VIP_STREAMERS = 3
+    const val MAX_VIP_STREAMERS = 6
 
     private val json = Json {
         ignoreUnknownKeys = true
