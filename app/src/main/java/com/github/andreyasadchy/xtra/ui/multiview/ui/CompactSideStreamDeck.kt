@@ -81,7 +81,7 @@ internal object CompactSideStreamDeck {
     private const val STEP_HOLD_INITIAL_DELAY_MS = 320L
     private const val STEP_HOLD_REPEAT_MS = 75L
     private const val VOL_STEP = 0.05f
-    private const val BRIGHTNESS_STEP = 0.05f
+    private const val BRIGHTNESS_STEP = 0.03f
 
     private val STANDARD_QUALITIES = listOf("1080p", "720p", "480p", "360p", "160p")
 
@@ -92,6 +92,7 @@ internal object CompactSideStreamDeck {
         val volumeReceiver: BroadcastReceiver?,
         val syncSystemVolumeUi: () -> Unit,
         val updateHealth: (Map<String, MultiviewLiveHealth>) -> Unit,
+        val updatePlayback: () -> Unit,
     )
 
     fun build(
@@ -696,18 +697,7 @@ internal object CompactSideStreamDeck {
                 ).apply { bottomMargin = dp(3) }
             }
             val sunView = SunIconView(context).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(3) }
-            }
-            val brightLabel = TextView(context).apply {
-                text = "Bright"
-                setTextColor(Color.parseColor("#FDE68A"))
-                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 8.5f)
-                typeface = Typeface.DEFAULT_BOLD
-                includeFontPadding = false
-                maxLines = 1
-                layoutParams = LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = dp(2)
-                }
+                layoutParams = LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(4) }
             }
             val brightPctText = TextView(context).apply {
                 text = "${(currentBrightness * 100f).roundToInt()}%"
@@ -717,7 +707,7 @@ internal object CompactSideStreamDeck {
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
                 includeFontPadding = false
                 layoutParams = LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = dp(3)
+                    marginEnd = dp(4)
                 }
             }
             lateinit var brightSlider: DjFaderView
@@ -747,19 +737,18 @@ internal object CompactSideStreamDeck {
                 },
             ).apply {
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                    marginEnd = dp(2)
+                    marginEnd = dp(3)
                 }
             }
-            val bMinus = makeStepButton("−", goldColor, 36, ViewGroup.LayoutParams.MATCH_PARENT, 18f) {
+            val bMinus = makeStepButton("−", goldColor, 72, ViewGroup.LayoutParams.MATCH_PARENT, 21f) {
                 applyBrightness(currentBrightness - BRIGHTNESS_STEP)
             }.apply {
-                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3)
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(4)
             }
-            val bPlus = makeStepButton("+", goldColor, 36, ViewGroup.LayoutParams.MATCH_PARENT, 18f) {
+            val bPlus = makeStepButton("+", goldColor, 72, ViewGroup.LayoutParams.MATCH_PARENT, 21f) {
                 applyBrightness(currentBrightness + BRIGHTNESS_STEP)
             }
             brightCard.addView(sunView)
-            brightCard.addView(brightLabel)
             brightCard.addView(brightSlider)
             brightCard.addView(brightPctText)
             brightCard.addView(bMinus)
@@ -967,6 +956,7 @@ internal object CompactSideStreamDeck {
                         initialHealth = healthMap[id],
                         viewModel = viewModel,
                         stateProvider = stateProvider,
+                        playbackProvider = playbackProvider,
                         cardViewsProvider = { cardViews },
                         onHoldStateChanged = onHoldStateChanged,
                         onInteraction = onInteraction,
@@ -1059,6 +1049,10 @@ internal object CompactSideStreamDeck {
             updateHealth = { map ->
                 healthDotUpdaters.forEach { (id, updater) -> updater(map[id]) }
             },
+            updatePlayback = {
+                cardPillUpdaters.forEach { it() }
+                refreshMasterPills()
+            },
         )
     }
 
@@ -1077,6 +1071,7 @@ internal object CompactSideStreamDeck {
         initialHealth: MultiviewLiveHealth?,
         viewModel: MultiviewViewModel,
         stateProvider: () -> MultiviewSessionState,
+        playbackProvider: () -> Map<String, MultiviewPlaybackSnapshot>,
         cardViewsProvider: () -> List<Pair<String, View>>,
         onHoldStateChanged: (Boolean) -> Unit,
         onInteraction: () -> Unit,
@@ -1412,20 +1407,39 @@ internal object CompactSideStreamDeck {
         }
         val pills = mutableListOf<Pair<String?, TextView>>()
         fun stylePills() {
-            val activeQuality = stateProvider().qualityOverrides[identity]?.trim()?.takeIf { it.isNotEmpty() }
+            val overrideQuality = stateProvider().qualityOverrides[identity]?.trim()?.takeIf { it.isNotEmpty() }
+            val playingLabel = playbackProvider()[identity]?.qualityLabel.orEmpty().trim()
+            val targetMatch = when {
+                overrideQuality != null -> overrideQuality
+                playingLabel.isNotBlank() -> playingLabel
+                else -> ""
+            }
+            val matchedConcrete = overrideQuality == null && STANDARD_QUALITIES.any { q ->
+                targetMatch.contains(q.removeSuffix("p"), ignoreCase = true)
+            }
+            val isAutoSelected = overrideQuality == null && !matchedConcrete
+            val isAutoModeWithConcrete = overrideQuality == null && matchedConcrete
             refreshAudioOnlyBtn()
             pills.forEach { (qVal, tv) ->
-                val active = qVal == activeQuality
-                tv.background = if (active) {
-                    GradientDrawable(
+                val active = when {
+                    qVal == null -> isAutoSelected
+                    else -> targetMatch.contains(qVal.removeSuffix("p"), ignoreCase = true)
+                }
+                val isAutoHint = qVal == null && isAutoModeWithConcrete
+                tv.background = when {
+                    active -> GradientDrawable(
                         GradientDrawable.Orientation.TOP_BOTTOM,
                         intArrayOf(palette.primary, palette.secondary),
                     ).apply {
                         cornerRadius = dp(5).toFloat()
                         setStroke(dp(1).coerceAtLeast(1), palette.highlight)
                     }
-                } else {
-                    GradientDrawable().apply {
+                    isAutoHint -> GradientDrawable().apply {
+                        cornerRadius = dp(5).toFloat()
+                        setColor(ColorUtils.setAlphaComponent(palette.primary, 0x26))
+                        setStroke(dp(1).coerceAtLeast(1), ColorUtils.setAlphaComponent(palette.highlight, 0xAA))
+                    }
+                    else -> GradientDrawable().apply {
                         cornerRadius = dp(5).toFloat()
                         setColor(Color.parseColor("#880D1120"))
                         setStroke(dp(1).coerceAtLeast(1), ColorUtils.setAlphaComponent(palette.primary, 0x55))
@@ -1433,8 +1447,11 @@ internal object CompactSideStreamDeck {
                 }
                 val isBright = ColorUtils.calculateLuminance(palette.primary) > 0.55
                 tv.setTextColor(
-                    if (active) (if (isBright) Color.BLACK else Color.WHITE)
-                    else Color.parseColor("#DCE6F5"),
+                    when {
+                        active -> if (isBright) Color.BLACK else Color.WHITE
+                        isAutoHint -> palette.highlight
+                        else -> Color.parseColor("#DCE6F5")
+                    },
                 )
             }
         }

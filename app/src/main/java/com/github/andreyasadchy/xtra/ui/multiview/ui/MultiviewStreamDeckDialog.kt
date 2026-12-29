@@ -444,6 +444,7 @@ object MultiviewStreamDeckDialog {
                         if (cleanedUp || activeOverlay !== overlayRef) return
                         val healthMap = runCatching { healthProvider() }.getOrDefault(emptyMap())
                         sideDeck.updateHealth(healthMap)
+                        sideDeck.updatePlayback()
                         sideDeck.syncSystemVolumeUi()
                         uiHandler.postDelayed(this, HEALTH_REFRESH_MS)
                     }

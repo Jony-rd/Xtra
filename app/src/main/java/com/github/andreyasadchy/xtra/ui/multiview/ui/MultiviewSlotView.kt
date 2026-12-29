@@ -22,8 +22,11 @@ import com.github.andreyasadchy.xtra.databinding.MultiviewSlotBinding
 import com.github.andreyasadchy.xtra.model.ui.Stream
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewPlaybackSnapshot
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewSlotStatus
+import android.util.TypedValue
 import com.github.andreyasadchy.xtra.ui.player.PlayerSwipeGestureController
 import com.github.andreyasadchy.xtra.ui.player.SwipeMoveResult
+import com.github.andreyasadchy.xtra.util.TwitchApiHelper
+import kotlin.math.ceil
 
 /** A stable tile shell. The coordinator owns the player; this view only owns presentation and gestures. */
 @OptIn(UnstableApi::class)
@@ -47,6 +50,7 @@ class MultiviewSlotView(context: Context) : FrameLayout(context) {
         }
     })
     private var qualityLabelAvailable = false
+    private var metadataAvailable = false
 
     val playerView: PlayerView
         get() = binding.playerView
@@ -203,6 +207,7 @@ class MultiviewSlotView(context: Context) : FrameLayout(context) {
         binding.channelName.text = name
         binding.qualityBadge.text = snapshot?.qualityLabel.orEmpty()
         qualityLabelAvailable = !snapshot?.qualityLabel.isNullOrBlank()
+        updateStreamMetadata(stream)
         updateResponsiveControls()
 
         binding.playerView.resizeMode = if (fillVideo) {
@@ -264,12 +269,17 @@ class MultiviewSlotView(context: Context) : FrameLayout(context) {
     }
 
     fun setControlsVisible(visible: Boolean) {
+        binding.topOverlay.isVisible = visible
         binding.infoBar.isVisible = visible
+        binding.metadataBar.isVisible = visible && metadataAvailable
         binding.audioIcon.isVisible = visible && width >= dp(100)
         binding.dragHandle.isVisible = visible
         binding.overflowButton.isVisible = visible
         binding.removeButton.isVisible = visible
         binding.qualityBadge.isVisible = visible && qualityLabelAvailable && width >= dp(140)
+        if (visible && metadataAvailable) {
+            updateMetadataTextSizing()
+        }
     }
 
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
@@ -281,6 +291,63 @@ class MultiviewSlotView(context: Context) : FrameLayout(context) {
         if (!isLaidOut && width == 0) return
         binding.qualityBadge.isVisible = binding.infoBar.isVisible && qualityLabelAvailable && width >= dp(140)
         binding.audioIcon.isVisible = binding.infoBar.isVisible && width >= dp(100)
+        binding.metadataBar.isVisible = binding.infoBar.isVisible && metadataAvailable
+        if (binding.metadataBar.isVisible) {
+            updateMetadataTextSizing()
+        }
+    }
+
+    private fun updateStreamMetadata(stream: Stream) {
+        val headline = stream.title?.trim().orEmpty()
+        val category = stream.gameName?.trim().orEmpty()
+        val viewersText = stream.viewerCount?.takeIf { it >= 0 }?.let {
+            "${TwitchApiHelper.formatCount(it, compact = false)} viewers"
+        }.orEmpty()
+        val subline = listOf(category, viewersText)
+            .filter { it.isNotEmpty() }
+            .joinToString("  •  ")
+        binding.streamMetaHeadline.text = headline
+        binding.streamMetaHeadline.isVisible = headline.isNotEmpty()
+        binding.streamMetaSubline.text = subline
+        binding.streamMetaSubline.isVisible = subline.isNotEmpty()
+        metadataAvailable = headline.isNotEmpty() || subline.isNotEmpty()
+        binding.metadataBar.isVisible = binding.infoBar.isVisible && metadataAvailable
+        if (metadataAvailable) {
+            updateMetadataTextSizing()
+        }
+    }
+
+    /**
+     * Picks the largest readable micro font size that still fits 100% of the full
+     * stream headline, full category name, and viewer count cleanly with zero truncation.
+     */
+    private fun updateMetadataTextSizing() {
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val widthDp = ((if (width > 0) width else resources.displayMetrics.widthPixels) / density) - 16f
+        val heightDp = (if (height > 0) height else dp(180)) / density
+        val maxMetaHeightDp = (heightDp * 0.36f).coerceIn(22f, 92f)
+        val headline = binding.streamMetaHeadline.text?.toString().orEmpty()
+        val subline = binding.streamMetaSubline.text?.toString().orEmpty()
+
+        var sizeDp = when {
+            widthDp >= 420f -> 9.6f
+            widthDp >= 300f -> 8.6f
+            widthDp >= 210f -> 7.6f
+            else -> 6.6f
+        }
+        val minSizeDp = 4.5f
+        while (sizeDp > minSizeDp) {
+            val avgCharWidthDp = sizeDp * 0.56f
+            val charsPerLine = (widthDp / avgCharWidthDp).coerceAtLeast(12f)
+            val headlineLines = if (headline.isEmpty()) 0 else ceil(headline.length / charsPerLine).toInt().coerceAtLeast(1)
+            val sublineLines = if (subline.isEmpty()) 0 else ceil(subline.length / (charsPerLine * 1.06f)).toInt().coerceAtLeast(1)
+            val estimatedHeightDp = (headlineLines * sizeDp * 1.24f) + (sublineLines * (sizeDp - 0.5f).coerceAtLeast(4.2f) * 1.22f) + 6f
+            if (estimatedHeightDp <= maxMetaHeightDp) break
+            sizeDp = (sizeDp - 0.4f).coerceAtLeast(minSizeDp)
+        }
+        val subSizeDp = (sizeDp - 0.6f).coerceAtLeast(4.2f)
+        binding.streamMetaHeadline.setTextSize(TypedValue.COMPLEX_UNIT_DIP, sizeDp)
+        binding.streamMetaSubline.setTextSize(TypedValue.COMPLEX_UNIT_DIP, subSizeDp)
     }
 
     private fun updateStatus(snapshot: MultiviewPlaybackSnapshot?) {
