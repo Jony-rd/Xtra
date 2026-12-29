@@ -763,6 +763,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         placements.forEachIndexed { index, placement ->
             val slotView = slotViews[placement.identity] ?: return@forEachIndexed
             slotView.useLocalSwipeBounds = placement.identity == firstIdentity
+            slotView.showMetadata = !landscape || placement.identity == firstIdentity
 
             var left = (placement.left * parentWidth).roundToInt()
             var top = (placement.top * parentHeight).roundToInt()

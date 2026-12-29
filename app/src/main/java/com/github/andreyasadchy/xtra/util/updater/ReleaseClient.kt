@@ -12,10 +12,13 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.text.ParsePosition
@@ -65,10 +68,80 @@ class ReleaseClient(
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: UpdateException) {
+            if (error.error == UpdateError.RateLimited) {
+                fetchLatestViaWebRedirect(url)?.let { return it }
+            }
             throw error
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
             throw UpdateException(UpdateErrorMapper.fromThrowable(error), error)
+        }
+    }
+
+    /**
+     * Fallback when GitHub's unauthenticated REST API (60 req/hr per shared IP) returns
+     * 403/429. Uses github.com/releases/latest 302 redirect + direct static APK URL,
+     * which do not consume REST API quota.
+     */
+    private suspend fun fetchLatestViaWebRedirect(apiUrl: String): JsonObject? {
+        val match = githubApiLatestRelease.matchEntire(apiUrl.trim()) ?: return null
+        val ownerRepo = match.groupValues[1]
+        return try {
+            val noRedirectClient = okHttpClient.value.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+            val webLatestUrl = "https://github.com/$ownerRepo/releases/latest"
+            val location = noRedirectClient.newCall(
+                Request.Builder()
+                    .url(webLatestUrl)
+                    .head()
+                    .header("User-Agent", "Xtra/${BuildConfig.VERSION_NAME}")
+                    .build(),
+            ).executeAsync().use { response ->
+                response.header("Location")
+            } ?: return null
+            val tagName = githubReleaseTagFromLocation.find(location)?.groupValues?.get(1)
+                ?.takeIf { it.isNotBlank() }
+                ?: return null
+            val apkName = "app-arm64-v8a-release.apk"
+            val apkUrl = "https://github.com/$ownerRepo/releases/download/$tagName/$apkName"
+            val apkSize = okHttpClient.value.newCall(
+                Request.Builder()
+                    .url(apkUrl)
+                    .head()
+                    .header("User-Agent", "Xtra/${BuildConfig.VERSION_NAME}")
+                    .build(),
+            ).executeAsync().use { response ->
+                if (!response.isSuccessful) return null
+                response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }
+            }
+            val htmlUrl = "https://github.com/$ownerRepo/releases/tag/$tagName"
+            buildJsonObject {
+                put("tag_name", tagName)
+                put("name", tagName)
+                put("html_url", htmlUrl)
+                put("body", "")
+                put("prerelease", false)
+                put("draft", false)
+                put(
+                    "assets",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("name", apkName)
+                                put("content_type", "application/vnd.android.package-archive")
+                                put("browser_download_url", apkUrl)
+                                if (apkSize != null) put("size", apkSize)
+                            },
+                        )
+                    },
+                )
+            }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -203,6 +276,16 @@ class ReleaseClient(
 
 private val githubChangelog = Regex(
     "https://github\\.com/([^/]+/[^/]+)/compare/([^\\s)]+)",
+    RegexOption.IGNORE_CASE,
+)
+
+private val githubApiLatestRelease = Regex(
+    "^https://api\\.github\\.com/repos/([^/]+/[^/]+)/releases/latest/?$",
+    RegexOption.IGNORE_CASE,
+)
+
+private val githubReleaseTagFromLocation = Regex(
+    "/releases/tag/([^/?#]+)",
     RegexOption.IGNORE_CASE,
 )
 

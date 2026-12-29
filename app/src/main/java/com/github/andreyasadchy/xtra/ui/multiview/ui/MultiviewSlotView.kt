@@ -93,6 +93,12 @@ class MultiviewSlotView(context: Context) : FrameLayout(context) {
      */
     internal var swipeController: PlayerSwipeGestureController? = null
     internal var useLocalSwipeBounds: Boolean = false
+    internal var showMetadata: Boolean = true
+        set(value) {
+            if (field == value) return
+            field = value
+            updateResponsiveControls()
+        }
     private var activeSwipeLocal: Boolean = false
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
@@ -271,13 +277,13 @@ class MultiviewSlotView(context: Context) : FrameLayout(context) {
     fun setControlsVisible(visible: Boolean) {
         binding.topOverlay.isVisible = visible
         binding.infoBar.isVisible = visible
-        binding.metadataBar.isVisible = visible && metadataAvailable
+        binding.metadataBar.isVisible = visible && showMetadata && metadataAvailable
         binding.audioIcon.isVisible = visible && width >= dp(100)
         binding.dragHandle.isVisible = visible
         binding.overflowButton.isVisible = visible
         binding.removeButton.isVisible = visible
         binding.qualityBadge.isVisible = visible && qualityLabelAvailable && width >= dp(140)
-        if (visible && metadataAvailable) {
+        if (visible && showMetadata && metadataAvailable) {
             updateMetadataTextSizing()
         }
     }
@@ -291,7 +297,7 @@ class MultiviewSlotView(context: Context) : FrameLayout(context) {
         if (!isLaidOut && width == 0) return
         binding.qualityBadge.isVisible = binding.infoBar.isVisible && qualityLabelAvailable && width >= dp(140)
         binding.audioIcon.isVisible = binding.infoBar.isVisible && width >= dp(100)
-        binding.metadataBar.isVisible = binding.infoBar.isVisible && metadataAvailable
+        binding.metadataBar.isVisible = binding.infoBar.isVisible && showMetadata && metadataAvailable
         if (binding.metadataBar.isVisible) {
             updateMetadataTextSizing()
         }
@@ -311,8 +317,8 @@ class MultiviewSlotView(context: Context) : FrameLayout(context) {
         binding.streamMetaSubline.text = subline
         binding.streamMetaSubline.isVisible = subline.isNotEmpty()
         metadataAvailable = headline.isNotEmpty() || subline.isNotEmpty()
-        binding.metadataBar.isVisible = binding.infoBar.isVisible && metadataAvailable
-        if (metadataAvailable) {
+        binding.metadataBar.isVisible = binding.infoBar.isVisible && showMetadata && metadataAvailable
+        if (showMetadata && metadataAvailable) {
             updateMetadataTextSizing()
         }
     }
