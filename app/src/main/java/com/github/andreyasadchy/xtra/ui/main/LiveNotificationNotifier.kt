@@ -43,6 +43,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class LiveNotificationNotifier(private val context: Context) {
 
@@ -59,7 +60,9 @@ class LiveNotificationNotifier(private val context: Context) {
         ensureNotificationChannels()
         var delivered = 0
         var firstError: Throwable? = null
-        val deliveredEvents = mutableListOf<NotificationEvent>()
+        val deliveredEvents = mutableListOf<Pair<NotificationEvent, Bitmap?>>()
+        val prefs = context.prefs()
+        val shouldShowAvatar = prefs.getBoolean(C.LIVE_NOTIFICATION_SHOW_AVATAR, true)
         events.forEachIndexed { index, event ->
             try {
                 if (index > 0) {
@@ -67,15 +70,27 @@ class LiveNotificationNotifier(private val context: Context) {
                     delay(HEADS_UP_BURST_SPACING_MS)
                 }
                 val vipEntry = VipStreamerStore.find(context, event.channelId, event.channelLogin)
+                val initialAvatar = if (shouldShowAvatar || vipEntry != null) {
+                    withTimeoutOrNull(3_000L) {
+                        val avatarUrl = resolveAvatarUrlForEvent(event, vipEntry?.channelImageUrl)
+                        loadAvatarWithFallback(avatarUrl)
+                    }
+                } else {
+                    null
+                }
                 synchronized(notificationLock) {
                     notificationManager.notify(
                         liveNotificationTag(event),
                         notificationId(event),
-                        buildNotification(event = event, vipEntry = vipEntry),
+                        buildNotification(
+                            event = event,
+                            largeIcon = initialAvatar,
+                            vipEntry = vipEntry,
+                        ),
                     )
                 }
                 repository.markNotificationDelivered(event.eventId)
-                deliveredEvents += event
+                deliveredEvents += event to initialAvatar
                 delivered += 1
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -84,9 +99,9 @@ class LiveNotificationNotifier(private val context: Context) {
                 }
             }
         }
-        // All durable text alerts are posted before any avatar request starts. An image CDN
-        // failure must never delay or duplicate the live alert itself.
-        deliveredEvents.forEach(::enqueueRichUpdate)
+        // Rich previews (and retry of any avatar that missed the initial 3s window) run right after
+        // posting so a slow banner CDN never delays the alert itself.
+        deliveredEvents.forEach { (event, initialAvatar) -> enqueueRichUpdate(event, initialAvatar) }
         firstError?.let { throw it }
         return delivered
     }
@@ -438,7 +453,7 @@ class LiveNotificationNotifier(private val context: Context) {
         }.build()
     }
 
-    private fun enqueueRichUpdate(event: NotificationEvent) {
+    private fun enqueueRichUpdate(event: NotificationEvent, initialAvatar: Bitmap? = null) {
         val vipEntry = VipStreamerStore.find(context, event.channelId, event.channelLogin)
         val isVip = vipEntry != null
         val preferences = context.prefs()
@@ -463,12 +478,13 @@ class LiveNotificationNotifier(private val context: Context) {
                                 ?: return@synchronized
                             val activeEventId = activeNotification.notification.extras.getString(NOTIFICATION_EVENT_ID_EXTRA)
                             if (!isLiveNotificationGenerationCurrent(activeEventId, event.eventId)) return@synchronized
+                            val resolvedAvatar = hydrated.avatar ?: initialAvatar
                             notificationManager.notify(
                                 liveNotificationTag(event),
                                 notificationId(event),
                                 buildNotification(
                                     event = event,
-                                    largeIcon = hydrated.avatar,
+                                    largeIcon = resolvedAvatar,
                                     preview = hydrated.preview,
                                     onlyAlertOnce = true,
                                     vipEntry = hydrated.resolvedEntry,
@@ -479,7 +495,7 @@ class LiveNotificationNotifier(private val context: Context) {
                             postVipIslandIfEnabled(
                                 event = event,
                                 vipEntry = hydrated.resolvedEntry,
-                                avatar = hydrated.avatar,
+                                avatar = resolvedAvatar,
                                 palette = hydrated.palette,
                                 onlyAlertOnce = true,
                             )
@@ -489,19 +505,31 @@ class LiveNotificationNotifier(private val context: Context) {
                 return@launch
             }
 
+            val showPreview = preferences.getBoolean(C.LIVE_NOTIFICATION_SHOW_PREVIEW, true) && canLoadPreview()
+            val showAvatar = preferences.getBoolean(C.LIVE_NOTIFICATION_SHOW_AVATAR, true)
             val previewDeferred = async {
-                if (preferences.getBoolean(C.LIVE_NOTIFICATION_SHOW_PREVIEW, true) && canLoadPreview()) {
+                if (showPreview) {
                     loadBitmap(TwitchApiHelper.getStreamThumbnail(event.thumbnailURL, 720, 405), 720, 405)
                 } else null
             }
             val avatarDeferred = async {
-                if (preferences.getBoolean(C.LIVE_NOTIFICATION_SHOW_AVATAR, true)) {
-                    loadBitmap(TwitchApiHelper.getProfileImage(event.channelImageURL), 192, 192)
-                } else null
+                when {
+                    !showAvatar -> null
+                    initialAvatar != null -> initialAvatar
+                    else -> {
+                        val firstUrl = resolveAvatarUrlForEvent(event, fallbackUrl = null)
+                        loadAvatarWithFallback(firstUrl) ?: run {
+                            // Brief single retry handles background wakeups or flaky CDN responses.
+                            delay(1_500L)
+                            val retryUrl = resolveAvatarUrlForEvent(event, fallbackUrl = firstUrl)
+                            loadAvatarWithFallback(retryUrl)
+                        }
+                    }
+                }
             }
             val preview = previewDeferred.await()
             val avatar = avatarDeferred.await()
-            if (preview == null && avatar == null) return@launch
+            if (preview == null && (avatar == null || avatar === initialAvatar)) return@launch
             withContext(Dispatchers.Main.immediate) {
                 runCatching {
                     synchronized(notificationLock) {
@@ -513,7 +541,12 @@ class LiveNotificationNotifier(private val context: Context) {
                         notificationManager.notify(
                             liveNotificationTag(event),
                             notificationId(event),
-                            buildNotification(event = event, largeIcon = avatar, preview = preview, onlyAlertOnce = true),
+                            buildNotification(
+                                event = event,
+                                largeIcon = avatar ?: initialAvatar,
+                                preview = preview,
+                                onlyAlertOnce = true,
+                            ),
                         )
                     }
                 }
@@ -648,18 +681,49 @@ class LiveNotificationNotifier(private val context: Context) {
     private fun canPostPromotedNotifications(): Boolean = Build.VERSION.SDK_INT >= 36 &&
         NotificationManagerCompat.from(context).canPostPromotedNotifications()
 
+    private suspend fun resolveAvatarUrlForEvent(
+        event: NotificationEvent,
+        fallbackUrl: String?,
+    ): String? = withContext(Dispatchers.IO) {
+        event.channelImageURL?.takeIf { it.isNotBlank() }?.let { return@withContext it }
+        fallbackUrl?.takeIf { it.isNotBlank() }?.let { return@withContext it }
+        val module = (context.applicationContext as? XtraApp)?.xtraModule ?: return@withContext null
+        val cachedAvatar = runCatching {
+            module.metadataCache.readChannel(event.channelId, event.channelLogin)?.user?.profileImage
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+        if (cachedAvatar != null) return@withContext cachedAvatar
+        runCatching {
+            val response = module.graphQLRepository.loadQueryUserChannelPage(
+                networkLibrary = context.prefs().getString(C.NETWORK_LIBRARY, C.OKHTTP),
+                headers = TwitchApiHelper.getGQLHeaders(context),
+                id = event.channelId.takeIf { it.isNotBlank() },
+                login = event.channelLogin.takeIf { event.channelId.isBlank() },
+            )
+            response.data?.user?.profileImageURL?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    private suspend fun loadAvatarWithFallback(rawUrl: String?): Bitmap? {
+        val cleanRaw = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val resized = TwitchApiHelper.getProfileImage(cleanRaw)
+        return loadBitmap(resized, 192, 192)
+            ?: if (resized != cleanRaw) loadBitmap(cleanRaw, 192, 192) else null
+    }
+
     private suspend fun loadBitmap(url: String?, width: Int, height: Int): Bitmap? {
         if (url.isNullOrBlank()) return null
-        return runCatching {
-            val result = context.imageLoader.execute(
-                ImageRequest.Builder(context)
-                    .data(url)
-                    .size(width, height)
-                    .allowHardware(false)
-                    .build(),
-            )
-            (result as? coil3.request.SuccessResult)?.image?.asDrawable(context.resources)?.let(::drawableToBitmap)
-        }.getOrNull()
+        return withTimeoutOrNull(6_000L) {
+            runCatching {
+                val result = context.imageLoader.execute(
+                    ImageRequest.Builder(context)
+                        .data(url)
+                        .size(width, height)
+                        .allowHardware(false)
+                        .build(),
+                )
+                (result as? coil3.request.SuccessResult)?.image?.asDrawable(context.resources)?.let(::drawableToBitmap)
+            }.getOrNull()
+        }
     }
 
     private fun canLoadPreview(): Boolean {

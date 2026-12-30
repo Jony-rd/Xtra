@@ -80,7 +80,7 @@ internal object CompactSideStreamDeck {
 
     private const val STEP_HOLD_INITIAL_DELAY_MS = 320L
     private const val STEP_HOLD_REPEAT_MS = 75L
-    private const val VOL_STEP = 0.05f
+    private const val VOL_STEP = 0.01f
     private const val BRIGHTNESS_STEP = 0.03f
 
     private val STANDARD_QUALITIES = listOf("1080p", "720p", "480p", "360p", "160p")
@@ -122,10 +122,7 @@ internal object CompactSideStreamDeck {
         fun dp(v: Int): Int = (v * density).roundToInt()
 
         val isLeft = side == StreamDeckKnobSide.LEFT
-        // Keep the entire 2x2 stream cards + global controls inside ~40% of the screen width.
-        // The 7-button vertical rail hangs OUTSIDE that 40% block on the inner edge.
-        val railWidthPx = dp(40)
-        val railGapPx = dp(4)
+        // Keep the entire 2x2 stream cards + global controls + slim action bar inside ~40% of screen width.
         val initialStreamCount = stateProvider().streams.size
         fun targetMainWidthPx(count: Int): Int = if (count <= 2) {
             (hostWidth * 0.31f).roundToInt()
@@ -142,7 +139,7 @@ internal object CompactSideStreamDeck {
             (hostHeight * 0.96f).roundToInt().coerceAtLeast(dp(300))
         }
         val mainWidthPx = targetMainWidthPx(initialStreamCount)
-        val widthPx = (mainWidthPx + railWidthPx + railGapPx).coerceAtMost(hostWidth)
+        val widthPx = mainWidthPx.coerceAtMost(hostWidth)
         val heightPx = targetHeightPx(initialStreamCount)
 
         val autoLabel = context.getString(R.string.multiview_quality_auto)
@@ -209,173 +206,176 @@ internal object CompactSideStreamDeck {
             )
         }
 
-        // ---------- 1. Slim 8-Button Vertical Rail (outside 40% main deck) ----------
-        val rail = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+        // ---------- 1. Slim 8-Button Horizontal Bottom Row (inside panel, mirrored for left) ----------
+        val actionBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             layoutParams = LinearLayout.LayoutParams(
-                railWidthPx,
                 ViewGroup.LayoutParams.MATCH_PARENT,
-            ).apply {
-                if (isLeft) marginStart = railGapPx else marginEnd = railGapPx
-            }
+                dp(34),
+            ).apply { topMargin = dp(4) }
         }
 
-        fun addVerticalRailButton(
-            label: String,
-            iconRes: Int?,
-            isMoonIcon: Boolean = false,
-            accentHex: String,
-            topHex: String,
-            bottomHex: String,
-            iconOnly: Boolean = false,
-            index: Int,
-            onClick: () -> Unit,
-        ): VerticalRailButton {
-            val btn = VerticalRailButton(
+        data class ActionSpec(
+            val id: String,
+            val label: String,
+            val iconRes: Int?,
+            val isMoonIcon: Boolean = false,
+            val iconOnly: Boolean = false,
+            val accentHex: String,
+            val topHex: String,
+            val bottomHex: String,
+            val onClick: () -> Unit,
+        )
+
+        lateinit var chatRailBtn: HorizontalActionButton
+        val rightOrderSpecs = listOf(
+            ActionSpec(
+                id = "chat",
+                label = "CHAT",
+                iconRes = R.drawable.ic_settings_chat,
+                accentHex = COLOR_CYAN,
+                topHex = "#E608242C",
+                bottomHex = "#F0041216",
+            ) {
+                val nextVisible = !stateProvider().chatVisible
+                viewModel.setChat(nextVisible)
+                chatRailBtn.setActiveHighlight(nextVisible)
+            },
+            ActionSpec(
+                id = "add",
+                label = "ADD",
+                iconRes = R.drawable.ic_add,
+                accentHex = COLOR_ADD,
+                topHex = "#E60B2B18",
+                bottomHex = "#F005160C",
+            ) {
+                onDismiss()
+                onAddStream?.invoke()
+            },
+            ActionSpec(
+                id = "close",
+                label = "CLOSE",
+                iconRes = R.drawable.ic_close,
+                iconOnly = true,
+                accentHex = COLOR_CRIMSON,
+                topHex = "#E62E0A16",
+                bottomHex = "#F019050B",
+            ) {
+                onDismiss()
+            },
+            ActionSpec(
+                id = "solo",
+                label = "SOLO",
+                iconRes = R.drawable.ic_pref_star,
+                accentHex = COLOR_CYAN,
+                topHex = "#E608242C",
+                bottomHex = "#F0041216",
+            ) {
+                val st = stateProvider()
+                val active = st.activeIdentity
+                    ?: st.streams.firstOrNull()?.let { MultiviewSessionReducer.stableIdentity(it) }
+                st.streams.forEach { s ->
+                    MultiviewSessionReducer.stableIdentity(s)?.let { id ->
+                        val next = if (id == active) 1f else 0f
+                        viewModel.setAudioVolume(id, next)
+                        cardVolumeUpdaters[id]?.invoke(next)
+                    }
+                }
+                updateMasterAudioFn?.invoke(1f, true)
+            },
+            ActionSpec(
+                id = "mute",
+                label = "MUTE",
+                iconRes = R.drawable.baseline_volume_off_black_24,
+                accentHex = COLOR_CRIMSON,
+                topHex = "#E62A0814",
+                bottomHex = "#F0140409",
+            ) {
+                stateProvider().streams.forEach { s ->
+                    MultiviewSessionReducer.stableIdentity(s)?.let { id ->
+                        viewModel.setAudioVolume(id, 0f)
+                        cardVolumeUpdaters[id]?.invoke(0f)
+                    }
+                }
+                updateMasterAudioFn?.invoke(0f, true)
+            },
+            ActionSpec(
+                id = "eq",
+                label = "EQ",
+                iconRes = R.drawable.ic_pref_tune,
+                accentHex = COLOR_PURPLE,
+                topHex = "#E621103A",
+                bottomHex = "#F0110620",
+            ) {
+                val streams = stateProvider().streams
+                val equalVol = (1.0f / streams.size.coerceAtLeast(1)).coerceIn(0.15f, 1f)
+                streams.forEach { s ->
+                    MultiviewSessionReducer.stableIdentity(s)?.let { id ->
+                        viewModel.setAudioVolume(id, equalVol)
+                        cardVolumeUpdaters[id]?.invoke(equalVol)
+                    }
+                }
+                updateMasterAudioFn?.invoke(equalVol, true)
+            },
+            ActionSpec(
+                id = "sleep",
+                label = "SLEEP",
+                iconRes = null,
+                isMoonIcon = true,
+                accentHex = COLOR_PURPLE,
+                topHex = "#E6231040",
+                bottomHex = "#F0120724",
+            ) {
+                onDismiss()
+                runCatching { onOpenSleepTimer() }
+            },
+            ActionSpec(
+                id = "clr",
+                label = "CLR",
+                iconRes = R.drawable.ic_pref_delete,
+                accentHex = COLOR_AMBER,
+                topHex = "#E62A1206",
+                bottomHex = "#F0140802",
+            ) {
+                stateProvider().streams.toList().forEach { s ->
+                    MultiviewSessionReducer.stableIdentity(s)?.let { id ->
+                        viewModel.remove(id)
+                    }
+                }
+                onDismiss()
+            },
+        )
+        // Mirror button order on the left panel so CHAT/ADD/X stay on the reachable inner edge.
+        val orderedSpecs = if (isLeft) rightOrderSpecs.asReversed() else rightOrderSpecs
+        orderedSpecs.forEachIndexed { index, spec ->
+            val btn = HorizontalActionButton(
                 context = context,
-                label = label,
-                iconRes = iconRes,
-                drawMoonIcon = isMoonIcon,
-                iconOnly = iconOnly,
-                accentColor = Color.parseColor(accentHex),
-                topColor = Color.parseColor(topHex),
-                bottomColor = Color.parseColor(bottomHex),
+                label = spec.label,
+                iconRes = spec.iconRes,
+                drawMoonIcon = spec.isMoonIcon,
+                iconOnly = spec.iconOnly,
+                accentColor = Color.parseColor(spec.accentHex),
+                topColor = Color.parseColor(spec.topHex),
+                bottomColor = Color.parseColor(spec.bottomHex),
             ).apply {
-                contentDescription = label
+                contentDescription = spec.label
                 layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
                     0,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
                     1f,
-                ).apply { if (index > 0) topMargin = dp(2) }
+                ).apply { if (index > 0) marginStart = dp(2) }
                 setOnClickListener {
                     onInteraction()
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    onClick()
+                    spec.onClick()
                 }
             }
-            rail.addView(btn)
-            return btn
-        }
-
-        lateinit var chatRailBtn: VerticalRailButton
-        chatRailBtn = addVerticalRailButton(
-            label = "CHAT",
-            iconRes = R.drawable.ic_settings_chat,
-            accentHex = COLOR_CYAN,
-            topHex = "#E608242C",
-            bottomHex = "#F0041216",
-            index = 0,
-        ) {
-            val nextVisible = !stateProvider().chatVisible
-            viewModel.setChat(nextVisible)
-            chatRailBtn.setActiveHighlight(nextVisible)
+            if (spec.id == "chat") chatRailBtn = btn
+            actionBar.addView(btn)
         }
         chatRailBtn.setActiveHighlight(stateProvider().chatVisible)
-        addVerticalRailButton(
-            label = "ADD",
-            iconRes = R.drawable.ic_add,
-            accentHex = COLOR_ADD,
-            topHex = "#E60B2B18",
-            bottomHex = "#F005160C",
-            index = 1,
-        ) {
-            onDismiss()
-            onAddStream?.invoke()
-        }
-        addVerticalRailButton(
-            label = "SLEEP",
-            iconRes = null,
-            isMoonIcon = true,
-            accentHex = COLOR_PURPLE,
-            topHex = "#E6231040",
-            bottomHex = "#F0120724",
-            index = 2,
-        ) {
-            onDismiss()
-            runCatching { onOpenSleepTimer() }
-        }
-        addVerticalRailButton(
-            label = "MUTE",
-            iconRes = R.drawable.baseline_volume_off_black_24,
-            accentHex = COLOR_CRIMSON,
-            topHex = "#E62A0814",
-            bottomHex = "#F0140409",
-            index = 3,
-        ) {
-            stateProvider().streams.forEach { s ->
-                MultiviewSessionReducer.stableIdentity(s)?.let { id ->
-                    viewModel.setAudioVolume(id, 0f)
-                    cardVolumeUpdaters[id]?.invoke(0f)
-                }
-            }
-            updateMasterAudioFn?.invoke(0f, true)
-        }
-        addVerticalRailButton(
-            label = "EQ",
-            iconRes = R.drawable.ic_pref_tune,
-            accentHex = COLOR_PURPLE,
-            topHex = "#E621103A",
-            bottomHex = "#F0110620",
-            index = 4,
-        ) {
-            val streams = stateProvider().streams
-            val equalVol = (1.0f / streams.size.coerceAtLeast(1)).coerceIn(0.15f, 1f)
-            streams.forEach { s ->
-                MultiviewSessionReducer.stableIdentity(s)?.let { id ->
-                    viewModel.setAudioVolume(id, equalVol)
-                    cardVolumeUpdaters[id]?.invoke(equalVol)
-                }
-            }
-            updateMasterAudioFn?.invoke(equalVol, true)
-        }
-        addVerticalRailButton(
-            label = "SOLO",
-            iconRes = R.drawable.ic_pref_star,
-            accentHex = COLOR_CYAN,
-            topHex = "#E608242C",
-            bottomHex = "#F0041216",
-            index = 5,
-        ) {
-            val st = stateProvider()
-            val active = st.activeIdentity
-                ?: st.streams.firstOrNull()?.let { MultiviewSessionReducer.stableIdentity(it) }
-            st.streams.forEach { s ->
-                MultiviewSessionReducer.stableIdentity(s)?.let { id ->
-                    val next = if (id == active) 1f else 0f
-                    viewModel.setAudioVolume(id, next)
-                    cardVolumeUpdaters[id]?.invoke(next)
-                }
-            }
-            updateMasterAudioFn?.invoke(1f, true)
-        }
-        addVerticalRailButton(
-            label = "CLR",
-            iconRes = R.drawable.ic_pref_delete,
-            accentHex = COLOR_AMBER,
-            topHex = "#E62A1206",
-            bottomHex = "#F0140802",
-            index = 6,
-        ) {
-            stateProvider().streams.toList().forEach { s ->
-                MultiviewSessionReducer.stableIdentity(s)?.let { id ->
-                    viewModel.remove(id)
-                }
-            }
-            onDismiss()
-        }
-        addVerticalRailButton(
-            label = "CLOSE",
-            iconRes = R.drawable.ic_close,
-            accentHex = COLOR_CRIMSON,
-            topHex = "#E62E0A16",
-            bottomHex = "#F019050B",
-            iconOnly = true,
-            index = 7,
-        ) {
-            onDismiss()
-        }
 
         // Helper for press-and-hold +/- buttons
         @SuppressLint("ClickableViewAccessibility")
@@ -601,12 +601,14 @@ internal object CompactSideStreamDeck {
             }
         }
         val allMinus = makeStepButton("−", voltColor, 36, ViewGroup.LayoutParams.MATCH_PARENT, 18f) {
-            applyMasterVol(allSlider.getVolume() - VOL_STEP)
+            val nextPct = ((allSlider.getVolume() * 100f).roundToInt() - 1).coerceIn(0, 100)
+            applyMasterVol(nextPct / 100f)
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3)
         }
         val allPlus = makeStepButton("+", voltColor, 36, ViewGroup.LayoutParams.MATCH_PARENT, 18f) {
-            applyMasterVol(allSlider.getVolume() + VOL_STEP)
+            val nextPct = ((allSlider.getVolume() * 100f).roundToInt() + 1).coerceIn(0, 100)
+            applyMasterVol(nextPct / 100f)
         }
         updateMasterAudioFn = { vol, updateSlider ->
             val clamped = vol.coerceIn(0f, 1f)
@@ -873,6 +875,7 @@ internal object CompactSideStreamDeck {
         bottomControls.addView(sysCard)
 
         mainCol.addView(bottomControls)
+        mainCol.addView(actionBar)
 
         val volumeReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -915,7 +918,7 @@ internal object CompactSideStreamDeck {
 
             // Use 1 narrower full-width stacked column for 1-2 streams, 2x2 grid for 3-4 streams.
             val newMainW = targetMainWidthPx(streams.size)
-            val newTotalW = (newMainW + railWidthPx + railGapPx).coerceAtMost(hostWidth)
+            val newTotalW = newMainW.coerceAtMost(hostWidth)
             val newH = targetHeightPx(streams.size)
             (mainCol.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
                 if (lp.width != newMainW) {
@@ -1048,13 +1051,7 @@ internal object CompactSideStreamDeck {
 
         rebuildGrid()
 
-        if (isLeft) {
-            chassis.addView(mainCol)
-            chassis.addView(rail)
-        } else {
-            chassis.addView(rail)
-            chassis.addView(mainCol)
-        }
+        chassis.addView(mainCol)
 
         return BuildResult(
             chassis = chassis,
@@ -1397,14 +1394,16 @@ internal object CompactSideStreamDeck {
         }
         val stepTextSize = if (isWideCard) 24f else 20f
         val minusBtn = makeStepButton("−", palette.primary, 0, ViewGroup.LayoutParams.MATCH_PARENT, stepTextSize) {
-            val next = (currentVol - VOL_STEP).coerceIn(0f, 1f)
+            val nextPct = ((currentVol * 100f).roundToInt() - 1).coerceIn(0, 100)
+            val next = nextPct / 100f
             viewModel.setAudioVolume(identity, next)
             syncVolUi(next)
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3)
         }
         val plusBtn = makeStepButton("+", palette.primary, 0, ViewGroup.LayoutParams.MATCH_PARENT, stepTextSize) {
-            val next = (currentVol + VOL_STEP).coerceIn(0f, 1f)
+            val nextPct = ((currentVol * 100f).roundToInt() + 1).coerceIn(0, 100)
+            val next = nextPct / 100f
             viewModel.setAudioVolume(identity, next)
             syncVolUi(next)
         }
@@ -1578,9 +1577,9 @@ internal object CompactSideStreamDeck {
     )
 }
 
-/** Slim vertical rail button with icon + crisp rotated label (or centered icon for close X). */
+/** Slim horizontal bottom-row action button with icon above crisp label (or centered icon for close X). */
 @SuppressLint("ViewConstructor")
-private class VerticalRailButton(
+private class HorizontalActionButton(
     context: Context,
     private val label: String,
     iconRes: Int?,
@@ -1599,11 +1598,11 @@ private class VerticalRailButton(
         style = Paint.Style.FILL
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ColorUtils.blendARGB(accentColor, Color.WHITE, 0.72f)
+        color = ColorUtils.blendARGB(accentColor, Color.WHITE, 0.78f)
         textSize = dp(6.8f)
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
-        letterSpacing = 0.05f
+        letterSpacing = 0.02f
     }
 
     init {
@@ -1617,7 +1616,7 @@ private class VerticalRailButton(
         val bgBottom = if (active) ColorUtils.blendARGB(accentColor, Color.BLACK, 0.65f) else bottomColor
         val strokeColor = if (active) Color.WHITE else ColorUtils.setAlphaComponent(accentColor, 0xD0)
         val iconTint = if (active) Color.WHITE else ColorUtils.blendARGB(accentColor, Color.WHITE, 0.35f)
-        val textColor = if (active) Color.WHITE else ColorUtils.blendARGB(accentColor, Color.WHITE, 0.72f)
+        val textColor = if (active) Color.WHITE else ColorUtils.blendARGB(accentColor, Color.WHITE, 0.78f)
         icon?.setTint(iconTint)
         moonPaint.color = iconTint
         textPaint.color = textColor
@@ -1627,7 +1626,7 @@ private class VerticalRailButton(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(bgTop, bgBottom),
             ).apply {
-                cornerRadius = dp(7f)
+                cornerRadius = dp(6f)
                 setStroke(dp(1f).toInt().coerceAtLeast(1), strokeColor)
             },
             null,
@@ -1650,13 +1649,13 @@ private class VerticalRailButton(
             return
         }
 
-        val iconSize = dp(10.5f).toInt()
-        val iconTop = dp(3.5f).toInt()
+        val iconSize = dp(12.5f).toInt()
+        val iconTop = dp(4f).toInt()
         val iconLeft = ((w - iconSize) / 2f).toInt()
         if (drawMoonIcon) {
             val cx = w / 2f
             val cy = iconTop + iconSize / 2f
-            val r = dp(4.3f)
+            val r = dp(4.9f)
             val moonPath = Path().apply {
                 addCircle(cx, cy, r, Path.Direction.CW)
                 val cutout = Path().apply { addCircle(cx + r * 0.42f, cy - r * 0.25f, r * 0.80f, Path.Direction.CW) }
@@ -1670,13 +1669,9 @@ private class VerticalRailButton(
 
         val textAreaTop = iconTop + iconSize + dp(1.5f)
         val textCenterY = (textAreaTop + h - dp(2.5f)) / 2f
-        canvas.save()
-        canvas.translate(w / 2f, textCenterY)
-        canvas.rotate(-90f)
         val fm = textPaint.fontMetrics
-        val baseline = -(fm.ascent + fm.descent) / 2f
-        canvas.drawText(label, 0f, baseline, textPaint)
-        canvas.restore()
+        val baseline = textCenterY - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(label, w / 2f, baseline, textPaint)
     }
 
     private fun dp(v: Float): Float = v * density
