@@ -90,7 +90,7 @@ internal object BadgeAlertNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.notification_icon)
+            .setSmallIcon(R.drawable.ic_notif_ufo)
             .setColor(BADGE_ACCENT_PRIMARY)
             .setContentTitle(title)
             .setContentText(text)

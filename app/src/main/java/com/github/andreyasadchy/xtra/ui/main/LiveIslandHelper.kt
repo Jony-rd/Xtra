@@ -24,6 +24,7 @@ import org.json.JSONObject
 internal object LiveIslandHelper {
 
     private const val MIUI_FOCUS_PARAM = "miui.focus.param"
+    private const val MIUI_FOCUS_PICS = "miui.focus.pics"
     private const val MIUI_FOCUS_PIC_AVATAR = "miui.focus.pic_avatar"
     private const val MIUI_FOCUS_PIC_DROP = "miui.focus.pic_drop"
     private const val MIUI_FOCUS_PIC_BADGE = "miui.focus.pic_badge"
@@ -217,6 +218,7 @@ internal object LiveIslandHelper {
                 )
             }
             val paramV2 = JSONObject().apply {
+                put("protocol", 1)
                 put("business", "xtra_vip_live")
                 put("updatable", true)
                 put("ticker", title)
@@ -248,7 +250,11 @@ internal object LiveIslandHelper {
             }
             extras.putString(MIUI_FOCUS_PARAM, JSONObject().put("param_v2", paramV2).toString())
             if (avatarBitmap != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                extras.putParcelable(MIUI_FOCUS_PIC_AVATAR, Icon.createWithBitmap(avatarBitmap))
+                val icon = Icon.createWithBitmap(avatarBitmap)
+                val picsBundle = (extras.getBundle(MIUI_FOCUS_PICS) ?: Bundle()).apply {
+                    putParcelable(MIUI_FOCUS_PIC_AVATAR, icon)
+                }
+                extras.putBundle(MIUI_FOCUS_PICS, picsBundle)
             }
         }
     }
@@ -332,6 +338,7 @@ internal object LiveIslandHelper {
                 )
             }
             val paramV2 = JSONObject().apply {
+                put("protocol", 1)
                 put("business", "xtra_badge_alert")
                 put("updatable", true)
                 put("ticker", title)
@@ -363,7 +370,11 @@ internal object LiveIslandHelper {
             }
             extras.putString(MIUI_FOCUS_PARAM, JSONObject().put("param_v2", paramV2).toString())
             if (badgeBitmap != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                extras.putParcelable(MIUI_FOCUS_PIC_BADGE, Icon.createWithBitmap(badgeBitmap))
+                val icon = Icon.createWithBitmap(badgeBitmap)
+                val picsBundle = (extras.getBundle(MIUI_FOCUS_PICS) ?: Bundle()).apply {
+                    putParcelable(MIUI_FOCUS_PIC_BADGE, icon)
+                }
+                extras.putBundle(MIUI_FOCUS_PICS, picsBundle)
             }
         }
     }
@@ -446,6 +457,7 @@ internal object LiveIslandHelper {
                 )
             }
             val paramV2 = JSONObject().apply {
+                put("protocol", 1)
                 put("business", "xtra_drops_progress")
                 put("updatable", true)
                 put("ticker", title)
@@ -473,7 +485,11 @@ internal object LiveIslandHelper {
             }
             extras.putString(MIUI_FOCUS_PARAM, JSONObject().put("param_v2", paramV2).toString())
             if (rewardBitmap != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                extras.putParcelable(MIUI_FOCUS_PIC_DROP, Icon.createWithBitmap(rewardBitmap))
+                val icon = Icon.createWithBitmap(rewardBitmap)
+                val picsBundle = (extras.getBundle(MIUI_FOCUS_PICS) ?: Bundle()).apply {
+                    putParcelable(MIUI_FOCUS_PIC_DROP, icon)
+                }
+                extras.putBundle(MIUI_FOCUS_PICS, picsBundle)
             }
         }
     }

@@ -554,16 +554,20 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     private fun createSlotView(identity: String): MultiviewSlotView {
         return MultiviewSlotView(requireContext()).apply {
             onTap = {
-                viewModel.setActive(identity)
-                if (latestState.chatVisible || isTwoStreamLandscapeChatOff()) {
-                    // keep the toggle as it is (on or off), only switch whose chat is shown
-                    viewModel.setChat(latestState.chatVisible, identity = identity)
-                }
                 val floatingToolbar = _binding?.controlsOverlay?.parent !== _binding?.chatHeader
-                if (controlsVisibleAtTouchDown && floatingToolbar && controlsLockCount == 0) {
-                    hideControlsOverlayNow()
-                } else {
+                if (floatingToolbar && !controlsVisibleAtTouchDown) {
                     revealControls(this)
+                } else {
+                    viewModel.setActive(identity)
+                    if (latestState.chatVisible || isTwoStreamLandscapeChatOff()) {
+                        // keep the toggle as it is (on or off), only switch whose chat is shown
+                        viewModel.setChat(latestState.chatVisible, identity = identity)
+                    }
+                    if (controlsVisibleAtTouchDown && floatingToolbar && controlsLockCount == 0) {
+                        hideControlsOverlayNow()
+                    } else {
+                        revealControls(this)
+                    }
                 }
             }
             onDoubleTap = {

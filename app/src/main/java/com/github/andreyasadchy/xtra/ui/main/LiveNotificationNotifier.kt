@@ -327,7 +327,7 @@ class LiveNotificationNotifier(private val context: Context) {
                 setStyle(NotificationCompat.BigTextStyle().bigText(streamTitle))
             }
             notificationSubtext.takeIf { it.isNotBlank() }?.let(::setSubText)
-            setSmallIcon(R.drawable.notification_icon)
+            setSmallIcon(R.drawable.ic_notif_ufo)
             effectiveLargeIcon?.let(::setLargeIcon)
             setWhen(event.startedAt)
             setPriority(if (isVip) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_HIGH)
@@ -401,7 +401,7 @@ class LiveNotificationNotifier(private val context: Context) {
                 if (actionType == LiveNotificationActionType.UNPIN) {
                     addAction(
                         NotificationCompat.Action.Builder(
-                            R.drawable.notification_icon,
+                            R.drawable.ic_notif_ufo,
                             context.getString(R.string.vip_live_notification_unpin),
                             PendingIntent.getBroadcast(
                                 context,
@@ -423,7 +423,7 @@ class LiveNotificationNotifier(private val context: Context) {
                     }
                     addAction(
                         NotificationCompat.Action.Builder(
-                            R.drawable.notification_icon,
+                            R.drawable.ic_notif_ufo,
                             context.getString(titleRes),
                             PendingIntent.getActivity(
                                 context,
@@ -749,7 +749,7 @@ class LiveNotificationNotifier(private val context: Context) {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notification = NotificationCompat.Builder(context, vipIslandChannelId)
-            .setSmallIcon(R.drawable.notification_icon)
+            .setSmallIcon(R.drawable.ic_notif_ufo)
             .setColor(palette.primary)
             .setColorized(false) // Required for Android 16 promoted ongoing eligibility
             .setContentTitle(title)

@@ -209,7 +209,7 @@ internal object CompactSideStreamDeck {
             )
         }
 
-        // ---------- 1. Slim 7-Button Vertical Rail (outside 40% main deck) ----------
+        // ---------- 1. Slim 8-Button Vertical Rail (outside 40% main deck) ----------
         val rail = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -232,7 +232,7 @@ internal object CompactSideStreamDeck {
             iconOnly: Boolean = false,
             index: Int,
             onClick: () -> Unit,
-        ) {
+        ): VerticalRailButton {
             val btn = VerticalRailButton(
                 context = context,
                 label = label,
@@ -248,7 +248,7 @@ internal object CompactSideStreamDeck {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     0,
                     1f,
-                ).apply { if (index > 0) topMargin = dp(3) }
+                ).apply { if (index > 0) topMargin = dp(2) }
                 setOnClickListener {
                     onInteraction()
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -256,15 +256,30 @@ internal object CompactSideStreamDeck {
                 }
             }
             rail.addView(btn)
+            return btn
         }
 
+        lateinit var chatRailBtn: VerticalRailButton
+        chatRailBtn = addVerticalRailButton(
+            label = "CHAT",
+            iconRes = R.drawable.ic_settings_chat,
+            accentHex = COLOR_CYAN,
+            topHex = "#E608242C",
+            bottomHex = "#F0041216",
+            index = 0,
+        ) {
+            val nextVisible = !stateProvider().chatVisible
+            viewModel.setChat(nextVisible)
+            chatRailBtn.setActiveHighlight(nextVisible)
+        }
+        chatRailBtn.setActiveHighlight(stateProvider().chatVisible)
         addVerticalRailButton(
             label = "ADD",
             iconRes = R.drawable.ic_add,
             accentHex = COLOR_ADD,
             topHex = "#E60B2B18",
             bottomHex = "#F005160C",
-            index = 0,
+            index = 1,
         ) {
             onDismiss()
             onAddStream?.invoke()
@@ -276,7 +291,7 @@ internal object CompactSideStreamDeck {
             accentHex = COLOR_PURPLE,
             topHex = "#E6231040",
             bottomHex = "#F0120724",
-            index = 1,
+            index = 2,
         ) {
             onDismiss()
             runCatching { onOpenSleepTimer() }
@@ -287,7 +302,7 @@ internal object CompactSideStreamDeck {
             accentHex = COLOR_CRIMSON,
             topHex = "#E62A0814",
             bottomHex = "#F0140409",
-            index = 2,
+            index = 3,
         ) {
             stateProvider().streams.forEach { s ->
                 MultiviewSessionReducer.stableIdentity(s)?.let { id ->
@@ -303,7 +318,7 @@ internal object CompactSideStreamDeck {
             accentHex = COLOR_PURPLE,
             topHex = "#E621103A",
             bottomHex = "#F0110620",
-            index = 3,
+            index = 4,
         ) {
             val streams = stateProvider().streams
             val equalVol = (1.0f / streams.size.coerceAtLeast(1)).coerceIn(0.15f, 1f)
@@ -321,7 +336,7 @@ internal object CompactSideStreamDeck {
             accentHex = COLOR_CYAN,
             topHex = "#E608242C",
             bottomHex = "#F0041216",
-            index = 4,
+            index = 5,
         ) {
             val st = stateProvider()
             val active = st.activeIdentity
@@ -341,7 +356,7 @@ internal object CompactSideStreamDeck {
             accentHex = COLOR_AMBER,
             topHex = "#E62A1206",
             bottomHex = "#F0140802",
-            index = 5,
+            index = 6,
         ) {
             stateProvider().streams.toList().forEach { s ->
                 MultiviewSessionReducer.stableIdentity(s)?.let { id ->
@@ -357,7 +372,7 @@ internal object CompactSideStreamDeck {
             topHex = "#E62E0A16",
             bottomHex = "#F019050B",
             iconOnly = true,
-            index = 6,
+            index = 7,
         ) {
             onDismiss()
         }
@@ -1028,6 +1043,7 @@ internal object CompactSideStreamDeck {
             }
             applyDistinctPalettes()
             refreshMasterPills()
+            chatRailBtn.setActiveHighlight(stateProvider().chatVisible)
         }
 
         rebuildGrid()
@@ -1571,8 +1587,8 @@ private class VerticalRailButton(
     private val drawMoonIcon: Boolean,
     private val iconOnly: Boolean,
     @ColorInt private val accentColor: Int,
-    @ColorInt topColor: Int,
-    @ColorInt bottomColor: Int,
+    @ColorInt private val topColor: Int,
+    @ColorInt private val bottomColor: Int,
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val icon = iconRes?.let { ContextCompat.getDrawable(context, it)?.mutate() }?.apply {
@@ -1584,26 +1600,39 @@ private class VerticalRailButton(
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ColorUtils.blendARGB(accentColor, Color.WHITE, 0.72f)
-        textSize = dp(7.6f)
+        textSize = dp(6.8f)
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
-        letterSpacing = 0.06f
+        letterSpacing = 0.05f
     }
 
     init {
         isClickable = true
         isFocusable = true
+        setActiveHighlight(false)
+    }
+
+    fun setActiveHighlight(active: Boolean) {
+        val bgTop = if (active) ColorUtils.blendARGB(accentColor, Color.BLACK, 0.42f) else topColor
+        val bgBottom = if (active) ColorUtils.blendARGB(accentColor, Color.BLACK, 0.65f) else bottomColor
+        val strokeColor = if (active) Color.WHITE else ColorUtils.setAlphaComponent(accentColor, 0xD0)
+        val iconTint = if (active) Color.WHITE else ColorUtils.blendARGB(accentColor, Color.WHITE, 0.35f)
+        val textColor = if (active) Color.WHITE else ColorUtils.blendARGB(accentColor, Color.WHITE, 0.72f)
+        icon?.setTint(iconTint)
+        moonPaint.color = iconTint
+        textPaint.color = textColor
         background = RippleDrawable(
             ColorStateList.valueOf(ColorUtils.setAlphaComponent(accentColor, 0x44)),
             GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(topColor, bottomColor),
+                intArrayOf(bgTop, bgBottom),
             ).apply {
                 cornerRadius = dp(7f)
-                setStroke(dp(1f).toInt().coerceAtLeast(1), ColorUtils.setAlphaComponent(accentColor, 0xD0))
+                setStroke(dp(1f).toInt().coerceAtLeast(1), strokeColor)
             },
             null,
         )
+        invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -1613,7 +1642,7 @@ private class VerticalRailButton(
         if (w <= 0f || h <= 0f) return
 
         if (iconOnly) {
-            val iconSize = dp(16f).toInt()
+            val iconSize = dp(15f).toInt()
             val left = ((w - iconSize) / 2f).toInt()
             val top = ((h - iconSize) / 2f).toInt()
             icon?.setBounds(left, top, left + iconSize, top + iconSize)
@@ -1621,13 +1650,13 @@ private class VerticalRailButton(
             return
         }
 
-        val iconSize = dp(12f).toInt()
-        val iconTop = dp(5f).toInt()
+        val iconSize = dp(10.5f).toInt()
+        val iconTop = dp(3.5f).toInt()
         val iconLeft = ((w - iconSize) / 2f).toInt()
         if (drawMoonIcon) {
             val cx = w / 2f
             val cy = iconTop + iconSize / 2f
-            val r = dp(4.8f)
+            val r = dp(4.3f)
             val moonPath = Path().apply {
                 addCircle(cx, cy, r, Path.Direction.CW)
                 val cutout = Path().apply { addCircle(cx + r * 0.42f, cy - r * 0.25f, r * 0.80f, Path.Direction.CW) }
@@ -1639,8 +1668,8 @@ private class VerticalRailButton(
             icon?.draw(canvas)
         }
 
-        val textAreaTop = iconTop + iconSize + dp(2f)
-        val textCenterY = (textAreaTop + h - dp(3f)) / 2f
+        val textAreaTop = iconTop + iconSize + dp(1.5f)
+        val textCenterY = (textAreaTop + h - dp(2.5f)) / 2f
         canvas.save()
         canvas.translate(w / 2f, textCenterY)
         canvas.rotate(-90f)
