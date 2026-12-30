@@ -559,7 +559,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
                     revealControls(this)
                 } else {
                     viewModel.setActive(identity)
-                    if (latestState.chatVisible || isTwoStreamLandscapeChatOff()) {
+                    if (latestState.chatVisible || isSpecialSideChatLayout()) {
                         // keep the toggle as it is (on or off), only switch whose chat is shown
                         viewModel.setChat(latestState.chatVisible, identity = identity)
                     }
@@ -573,7 +573,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             onDoubleTap = {
                 val unfocus = latestState.focusedIdentity.equals(identity, true)
                 viewModel.setFocus(if (unfocus) null else identity)
-                if (!unfocus) followChatInTwoStreamLandscape(identity)
+                if (!unfocus) followChatInSpecialSideChatLayout(identity)
                 revealControls(this)
             }
             onLongPress = {
@@ -737,7 +737,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         if (parentWidth <= 0 || parentHeight <= 0) return
 
         val landscape = isEffectiveLandscape()
-        val specialTwoStream = isTwoStreamLandscapeChatOff()
+        val specialSideChat = isSpecialSideChatLayout()
         val placements = latestLayoutPlan.placements
         val firstIdentity = placements.firstOrNull()?.identity
 
@@ -752,13 +752,20 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         }
         val sideFraction = when {
             !landscape || placements.size < 2 -> null
-            specialTwoStream -> specialSideFraction
+            specialSideChat -> specialSideFraction
             placements.size == 2 && latestState.chatVisible && latestState.fillVideo -> 0.5f
             latestState.chatVisible -> 0.25f
             else -> LANDSCAPE_SIDE_WEIGHT
         }
         val sideWidth = sideFraction?.let { (it * parentWidth).roundToInt() }
         val sideStart = sideFraction?.let { ((1f - it) * parentWidth).roundToInt() }
+        val specialSideCount = (placements.size - 1).coerceAtLeast(1)
+        val specialCompactTileWidth = parentWidth - (LANDSCAPE_MAIN_FRACTION * parentWidth).roundToInt()
+        val specialTotalSideHeight = if (specialSideChat) {
+            specialSideVideoTotalHeight(specialCompactTileWidth, parentHeight, specialSideCount)
+        } else {
+            0
+        }
 
         // Portrait "line" layout: a straight stack of full-width rows.
         val portraitStack = !landscape && placements.size > 1 &&
@@ -773,14 +780,15 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             var top = (placement.top * parentHeight).roundToInt()
             var right = (placement.right * parentWidth).roundToInt()
             var bottom = (placement.bottom * parentHeight).roundToInt()
-            if (specialTwoStream && placement.identity != firstIdentity) {
-                // 2 streams, landscape, chat off: keep the 2nd stream compact at top-right
-                // so widening chat for the emote picker does not steal vertical picker space.
-                val compactTileWidth = parentWidth - (LANDSCAPE_MAIN_FRACTION * parentWidth).roundToInt()
-                bottom = top + specialSecondTileHeight(compactTileWidth, parentHeight)
+            if (specialSideChat && placement.identity != firstIdentity) {
+                // 2 or 3 streams, landscape, chat off: stack the secondary stream(s) vertically
+                // at top-right so widening chat for the emote picker does not steal vertical space.
+                val sideIndex = (index - 1).coerceAtLeast(0)
+                top = (sideIndex.toFloat() * specialTotalSideHeight / specialSideCount).roundToInt()
+                bottom = ((sideIndex + 1).toFloat() * specialTotalSideHeight / specialSideCount).roundToInt()
             }
             if (sideStart != null && sideWidth != null) {
-                if (specialTwoStream && latestState.chatOnLeft) {
+                if (specialSideChat && latestState.chatOnLeft) {
                     if (placement.identity == firstIdentity) {
                         left = sideWidth
                         right = parentWidth
@@ -831,15 +839,15 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         }
     }
 
-    private fun isTwoStreamLandscapeChatOff(state: MultiviewSessionState = latestState): Boolean {
+    private fun isSpecialSideChatLayout(state: MultiviewSessionState = latestState): Boolean {
         return isEffectiveLandscape() &&
             !state.chatVisible &&
-            state.streams.size == 2
+            state.streams.size in 2..3
     }
 
-    /** 2 streams, landscape, chat toggle off: chat still shows, so keep it on the stream the user picked. */
-    private fun followChatInTwoStreamLandscape(identity: String) {
-        if (isTwoStreamLandscapeChatOff()) {
+    /** 2 or 3 streams, landscape, chat toggle off: chat still shows, so keep it on the stream the user picked. */
+    private fun followChatInSpecialSideChatLayout(identity: String) {
+        if (isSpecialSideChatLayout()) {
             viewModel.setChat(false, identity = identity)
         }
     }
@@ -865,7 +873,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         val active = state.streams.firstOrNull { stream ->
             MultiviewSessionReducer.stableIdentity(stream).equals(state.activeIdentity, true)
         }
-        val specialTwoStreamChat = isTwoStreamLandscapeChatOff(state)
+        val specialSideChat = isSpecialSideChatLayout(state)
 
         binding.addStreamButton.isVisible = state.streams.size < MAX_STREAMS
         binding.pipButton.isVisible = (activity as? MainActivity)?.canMinimizeMultiview() == true &&
@@ -877,7 +885,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         binding.fillButton.contentDescription = getString(
             if (state.fillVideo) R.string.multiview_fit else R.string.multiview_fill
         )
-        binding.chatContainer.isVisible = state.chatVisible || specialTwoStreamChat
+        binding.chatContainer.isVisible = state.chatVisible || specialSideChat
         val identity = state.chatIdentity ?: state.activeIdentity
         binding.chatTitle.text =
             identity?.let { chatIdentity ->
@@ -890,7 +898,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         )
         val showFlipButtons = isEffectiveLandscape() &&
             binding.controlsOverlay.parent !== binding.chatHeader &&
-            (state.chatVisible || specialTwoStreamChat)
+            (state.chatVisible || specialSideChat)
         binding.flipChatLeftButton.isVisible = showFlipButtons
         binding.flipChatRightButton.isVisible = showFlipButtons
         if (showFlipButtons) {
@@ -1008,8 +1016,8 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
 
     private fun updateChat(state: MultiviewSessionState) {
         if (!isAdded || childFragmentManager.isDestroyed || _binding == null) return
-        val specialTwoStreamChat = isTwoStreamLandscapeChatOff(state)
-        val showChat = state.chatVisible || specialTwoStreamChat
+        val specialSideChat = isSpecialSideChatLayout(state)
+        val showChat = state.chatVisible || specialSideChat
 
         if (!showChat) {
             val emoteWasOpen = isChatEmoteMenuOpen
@@ -1074,8 +1082,14 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         } finally {
             isUpdatingChat = false
         }
-        if (emoteWasOpen && _binding != null) {
+        if ((emoteWasOpen || specialSideChat) && _binding != null) {
             updateOrientationLayout()
+            _binding?.multiviewRoot?.post {
+                if (_binding != null && isAdded && isSpecialSideChatLayout()) {
+                    _binding?.chatContainer?.requestLayout()
+                    _binding?.chatContent?.requestLayout()
+                }
+            }
         }
     }
 
@@ -1436,7 +1450,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             binding.backButton.layoutParams = backLp
         }
         val showFlipButtons = isEffectiveLandscape() &&
-            (latestState.chatVisible || isTwoStreamLandscapeChatOff(latestState))
+            (latestState.chatVisible || isSpecialSideChatLayout(latestState))
         binding.flipChatLeftButton.isVisible = showFlipButtons
         binding.flipChatRightButton.isVisible = showFlipButtons
         val showSideDeckButtons = isEffectiveLandscape() && latestState.streams.isNotEmpty()
@@ -1530,14 +1544,14 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             return
         }
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val specialTwoStreamChat = isTwoStreamLandscapeChatOff(latestState)
+        val specialSideChat = isSpecialSideChatLayout(latestState)
 
-        fun moveChatToRoot(chatOnLeftInLandscape: Boolean) {
+        fun moveChatToRoot(chatOnLeftInLandscape: Boolean): Boolean {
             val targetIndex = if (landscape && chatOnLeftInLandscape) 0 else 1
             if (binding.chatContainer.parent === binding.multiviewRoot &&
                 binding.multiviewRoot.indexOfChild(binding.chatContainer) == targetIndex
             ) {
-                return
+                return false
             }
             (binding.chatContainer.parent as? ViewGroup)?.removeView(binding.chatContainer)
             binding.multiviewRoot.addView(
@@ -1548,26 +1562,29 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
                     0,
                 ),
             )
+            return true
         }
 
-        fun moveChatToSpecialColumn() {
-            if (binding.chatContainer.parent === binding.specialRightColumn) return
+        fun moveChatToSpecialColumn(): Boolean {
+            if (binding.chatContainer.parent === binding.specialRightColumn) return false
             (binding.chatContainer.parent as? ViewGroup)?.removeView(binding.chatContainer)
             binding.specialRightColumn.addView(
                 binding.chatContainer,
                 FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     0,
-                    Gravity.BOTTOM,
+                    Gravity.BOTTOM or Gravity.START,
                 ),
             )
+            return true
         }
 
         if (landscape) {
             binding.multiviewRoot.orientation = LinearLayout.HORIZONTAL
 
-            if (specialTwoStreamChat) {
-                moveChatToSpecialColumn()
+            if (specialSideChat) {
+                val reparented = moveChatToSpecialColumn()
+                val wasSpecialHidden = !binding.specialRightColumn.isVisible
 
                 (binding.multiviewContent.layoutParams as? LinearLayout.LayoutParams)?.apply {
                     width = ViewGroup.LayoutParams.MATCH_PARENT
@@ -1584,41 +1601,85 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
                 } else {
                     LANDSCAPE_SIDE_WEIGHT
                 }
+                val sideCount = (latestState.streams.size - 1).coerceAtLeast(1)
                 fun layoutSpecialRightColumn(totalWidth: Int, totalHeight: Int) {
                     val rightWidth = (totalWidth * rightFraction).roundToInt()
-                    binding.videoGrid.layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                    binding.specialRightColumn.layoutParams = FrameLayout.LayoutParams(
-                        rightWidth,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        if (latestState.chatOnLeft) Gravity.START else Gravity.END,
-                    )
-                    val secondTileHeight = specialSecondTileHeight(
+                    val columnGravity = if (latestState.chatOnLeft) Gravity.START else Gravity.END
+                    val currentGridLp = binding.videoGrid.layoutParams as? FrameLayout.LayoutParams
+                    if (currentGridLp == null ||
+                        currentGridLp.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+                        currentGridLp.height != ViewGroup.LayoutParams.MATCH_PARENT
+                    ) {
+                        binding.videoGrid.layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                    }
+                    val currentColLp = binding.specialRightColumn.layoutParams as? FrameLayout.LayoutParams
+                    if (currentColLp == null ||
+                        currentColLp.width != rightWidth ||
+                        currentColLp.height != ViewGroup.LayoutParams.MATCH_PARENT ||
+                        currentColLp.gravity != columnGravity
+                    ) {
+                        binding.specialRightColumn.layoutParams = FrameLayout.LayoutParams(
+                            rightWidth,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            columnGravity,
+                        )
+                    }
+                    val sideVideoHeight = specialSideVideoTotalHeight(
                         totalWidth - (LANDSCAPE_MAIN_FRACTION * totalWidth).roundToInt(),
                         totalHeight,
+                        sideCount,
                     )
-                    binding.chatContainer.layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        totalHeight - secondTileHeight,
-                        Gravity.BOTTOM,
-                    )
+                    val chatHeight = (totalHeight - sideVideoHeight).coerceAtLeast(1)
+                    val chatGravity = Gravity.BOTTOM or Gravity.START
+                    val currentChatLp = binding.chatContainer.layoutParams as? FrameLayout.LayoutParams
+                    if (currentChatLp == null ||
+                        currentChatLp.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+                        currentChatLp.height != chatHeight ||
+                        currentChatLp.gravity != chatGravity ||
+                        currentChatLp.leftMargin != 0 ||
+                        currentChatLp.topMargin != 0 ||
+                        currentChatLp.rightMargin != 0 ||
+                        currentChatLp.bottomMargin != 0
+                    ) {
+                        binding.chatContainer.layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            chatHeight,
+                            chatGravity,
+                        )
+                    }
                     positionVideoToolbar()
                     renderTileBounds()
                 }
-                val laidOutW = binding.multiviewContent.width
-                val laidOutH = binding.multiviewContent.height
+                // Measure from multiviewRoot so dropping from chat-ON or transitioning into
+                // special mode never sizes the right column off a stale narrower content width.
+                val rootAvailableW = binding.multiviewRoot.width -
+                    binding.multiviewRoot.paddingLeft - binding.multiviewRoot.paddingRight
+                val rootAvailableH = binding.multiviewRoot.height -
+                    binding.multiviewRoot.paddingTop - binding.multiviewRoot.paddingBottom
+                val laidOutW = if (rootAvailableW > 0) rootAvailableW else binding.multiviewContent.width
+                val laidOutH = if (rootAvailableH > 0) rootAvailableH else binding.multiviewContent.height
                 if (laidOutW > 0 && laidOutH > 0) {
                     layoutSpecialRightColumn(laidOutW, laidOutH)
-                } else {
-                    binding.multiviewContent.doOnLayout {
-                        val currentBinding = _binding ?: return@doOnLayout
-                        if (!isAdded) return@doOnLayout
-                        val totalWidth = currentBinding.multiviewContent.width
-                        val totalHeight = currentBinding.multiviewContent.height
+                }
+                if (reparented || wasSpecialHidden || laidOutW <= 0 || laidOutH <= 0) {
+                    binding.specialRightColumn.requestLayout()
+                    binding.chatContainer.requestLayout()
+                    binding.chatContent.requestLayout()
+                    binding.multiviewRoot.post {
+                        val currentBinding = _binding ?: return@post
+                        if (!isAdded || !isSpecialSideChatLayout()) return@post
+                        val totalWidth = currentBinding.multiviewRoot.width -
+                            currentBinding.multiviewRoot.paddingLeft - currentBinding.multiviewRoot.paddingRight
+                        val totalHeight = currentBinding.multiviewRoot.height -
+                            currentBinding.multiviewRoot.paddingTop - currentBinding.multiviewRoot.paddingBottom
                         if (totalWidth > 0 && totalHeight > 0) {
                             layoutSpecialRightColumn(totalWidth, totalHeight)
+                            currentBinding.specialRightColumn.requestLayout()
+                            currentBinding.chatContainer.requestLayout()
+                            currentBinding.chatContent.requestLayout()
                         }
                     }
                 }
@@ -1733,9 +1794,10 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         return wanted.coerceIn(1, maxHeight.coerceAtLeast(1))
     }
 
-    /** Height (px) of the small stream in the 2-stream landscape chat-off layout. */
-    private fun specialSecondTileHeight(tileWidth: Int, totalHeight: Int): Int {
-        val wanted = (tileWidth * 9f / 16f).roundToInt()
+    /** Total height (px) of the stacked small streams in the 2- or 3-stream landscape chat-off layout. */
+    private fun specialSideVideoTotalHeight(tileWidth: Int, totalHeight: Int, sideCount: Int): Int {
+        val count = sideCount.coerceAtLeast(1)
+        val wanted = (tileWidth * 9f / 16f).roundToInt() * count
         return wanted.coerceIn(1, (totalHeight * 0.6f).roundToInt().coerceAtLeast(1))
     }
 
