@@ -110,8 +110,15 @@ internal object AuroraNotificationArt {
         }
         canvas.drawRect(rect, rightEdgeGlow)
 
-        // Delicate, brighter tiny cosmic makeup-shimmer sparkles (fine pinpricks + micro 4-pt glints)
-        drawCosmicSparkles(canvas, w.toFloat(), h.toFloat(), density, colors, seed, dense = true)
+        // Delicate, brighter ultra-tiny cosmic makeup-shimmer sparkles (fine pinpricks + rare micro 4-pt glints)
+        drawCosmicSparkles(
+            canvas,
+            w.toFloat(),
+            h.toFloat(),
+            colors,
+            seed,
+            isCompact = h < 100,
+        )
 
         // Inner soft glowing halo stroke (inside the clipped rounded card edge)
         val perimeterGradient = LinearGradient(
@@ -177,13 +184,14 @@ internal object AuroraNotificationArt {
         canvas.save()
         canvas.clipPath(clipPath)
 
+        // Translucent smoked-glass fill so the crisp ultra-tiny card sparkles shine softly through
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f, 0f, 0f, h.toFloat(),
                 intArrayOf(
-                    ColorUtils.setAlphaComponent(accentColor, 0x2F),
-                    Color.parseColor("#B80D101D"),
-                    ColorUtils.setAlphaComponent(accentColor, 0x22),
+                    ColorUtils.setAlphaComponent(accentColor, 0x2B),
+                    Color.parseColor("#880D101D"),
+                    ColorUtils.setAlphaComponent(accentColor, 0x1E),
                 ),
                 floatArrayOf(0f, 0.58f, 1f),
                 Shader.TileMode.CLAMP,
@@ -195,23 +203,12 @@ internal object AuroraNotificationArt {
         val spot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
                 w / 2f, h * 0.21f, w * 0.62f,
-                ColorUtils.setAlphaComponent(accentColor, 0x52),
+                ColorUtils.setAlphaComponent(accentColor, 0x4E),
                 Color.TRANSPARENT,
                 Shader.TileMode.CLAMP,
             )
         }
         canvas.drawRect(rect, spot)
-
-        // Tiny extra sparkles inside each glass pod
-        drawCosmicSparkles(
-            canvas,
-            w.toFloat(),
-            h.toFloat(),
-            density,
-            listOf(accentColor, Color.WHITE),
-            seed = accentColor.toLong() * 31L,
-            dense = false,
-        )
 
         // Crisp tinted pod border
         val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -427,10 +424,9 @@ internal object AuroraNotificationArt {
         canvas: Canvas,
         w: Float,
         h: Float,
-        density: Float,
         palette: List<Int>,
         seed: Long,
-        dense: Boolean,
+        isCompact: Boolean,
     ) {
         val rng = Random(seed)
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -439,47 +435,55 @@ internal object AuroraNotificationArt {
             strokeCap = Paint.Cap.ROUND
         }
 
-        // Dense ultra-fine pinprick shimmer dust (think fine luxury makeup sparkle — tiny, bright, crisp!)
-        val dotCount = if (dense) 190 else 44
+        // Dense ultra-fine pinprick shimmer dust (raw pixel radius for crisp luxury makeup glitter, never blobs)
+        val dotCount = if (isCompact) 130 else 340
         for (i in 0 until dotCount) {
             val x = rng.nextFloat() * w
             val y = rng.nextFloat() * h
-            val r = ((0.55f + rng.nextFloat() * 0.90f) * density).coerceAtLeast(0.55f)
-            val baseColor = when (rng.nextInt(5)) {
-                0, 1, 2 -> Color.WHITE
-                else -> ColorUtils.blendARGB(palette[rng.nextInt(palette.size)], Color.WHITE, 0.58f)
+            val r = if (rng.nextFloat() < 0.80f) {
+                0.30f + rng.nextFloat() * 0.22f
+            } else {
+                0.50f + rng.nextFloat() * 0.14f
             }
-            val alpha = if (dense) (85 + rng.nextInt(155)) else (75 + rng.nextInt(130))
+            val baseColor = when (rng.nextInt(3)) {
+                0, 1 -> Color.WHITE
+                else -> ColorUtils.blendARGB(palette[rng.nextInt(palette.size)], Color.WHITE, 0.68f)
+            }
+            val alpha = if (rng.nextFloat() < 0.22f) {
+                185 + rng.nextInt(70)
+            } else {
+                70 + rng.nextInt(100)
+            }
             dotPaint.color = ColorUtils.setAlphaComponent(baseColor, alpha)
             canvas.drawCircle(x, y, r, dotPaint)
         }
 
-        // Delicate tiny 4-point diamond glints (kept small so they read as refined shimmer, never loud!)
-        val glintCount = if (dense) 28 else 7
+        // Rare whisper-thin micro 4-point diamond glints (kept strictly tiny so they never look bulky)
+        val glintCount = if (isCompact) 10 else 24
         for (i in 0 until glintCount) {
             val x = rng.nextFloat() * w
             val y = rng.nextFloat() * h
-            val arm = (1.6f + rng.nextFloat() * 2.2f) * density
+            val arm = 1.05f + rng.nextFloat() * 0.80f
             val tint = if (rng.nextBoolean()) {
                 Color.WHITE
             } else {
-                ColorUtils.blendARGB(palette[rng.nextInt(palette.size)], Color.WHITE, 0.65f)
+                ColorUtils.blendARGB(palette[rng.nextInt(palette.size)], Color.WHITE, 0.72f)
             }
-            val alpha = 155 + rng.nextInt(95)
+            val alpha = 150 + rng.nextInt(100)
 
-            // Soft micro-halo
-            dotPaint.color = ColorUtils.setAlphaComponent(tint, alpha / 3)
-            canvas.drawCircle(x, y, arm * 0.72f, dotPaint)
+            // Whisper-soft micro-halo
+            dotPaint.color = ColorUtils.setAlphaComponent(tint, alpha / 6)
+            canvas.drawCircle(x, y, arm * 0.55f, dotPaint)
 
-            // Crisp razor-thin cross glint
-            rayPaint.strokeWidth = (0.65f + rng.nextFloat() * 0.35f) * density
+            // Razor-thin hairline cross glint
+            rayPaint.strokeWidth = 0.42f
             rayPaint.color = ColorUtils.setAlphaComponent(tint, alpha)
             canvas.drawLine(x - arm, y, x + arm, y, rayPaint)
             canvas.drawLine(x, y - arm, x, y + arm, rayPaint)
 
-            // Bright pinpoint center
+            // Crisp pinpoint white center
             dotPaint.color = ColorUtils.setAlphaComponent(Color.WHITE, alpha)
-            canvas.drawCircle(x, y, 0.72f * density, dotPaint)
+            canvas.drawCircle(x, y, 0.42f, dotPaint)
         }
     }
 

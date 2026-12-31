@@ -328,22 +328,22 @@ class MultiviewBackgroundPlaybackService : Service() {
         val collapsedViews = RemoteViews(packageName, R.layout.notification_multiview_aurora_collapsed)
         val expandedViews = RemoteViews(packageName, R.layout.notification_multiview_aurora_expanded)
 
-        // Binder-safe crisp dimensions (< ~480 KB total across both RemoteViews)
+        // Binder-safe sharp dimensions (~670 KB total across both RemoteViews)
         collapsedViews.setImageViewBitmap(
             R.id.auroraCompactBg,
             AuroraNotificationArt.renderCompactBackground(
-                widthPx = 288,
-                heightPx = 54,
-                density = 0.78f,
+                widthPx = 360,
+                heightPx = 60,
+                density = 0.94f,
                 accentColors = accentColors,
             ),
         )
         expandedViews.setImageViewBitmap(
             R.id.auroraExpandedBg,
             AuroraNotificationArt.renderExpandedBackground(
-                widthPx = 288,
-                heightPx = 160,
-                density = 0.78f,
+                widthPx = 416,
+                heightPx = 230,
+                density = 1.08f,
                 accentColors = accentColors,
             ),
         )
@@ -403,9 +403,9 @@ class MultiviewBackgroundPlaybackService : Service() {
             expandedViews.setImageViewBitmap(
                 ids.podBg,
                 AuroraNotificationArt.renderPodBackground(
-                    widthPx = 60,
-                    heightPx = 100,
-                    density = 0.80f,
+                    widthPx = 52,
+                    heightPx = 88,
+                    density = 0.68f,
                     accentColor = accent,
                 ),
             )
@@ -486,7 +486,11 @@ class MultiviewBackgroundPlaybackService : Service() {
             .setCustomContentView(collapsedViews)
             .setCustomBigContentView(expandedViews)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setGroup(NOTIFICATION_GROUP)
+            .setSortKey("0000_multiview")
+            .setShowWhen(false)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setSilent(true)
@@ -568,7 +572,9 @@ class MultiviewBackgroundPlaybackService : Service() {
     )
 
     companion object {
-        private const val CHANNEL_ID = "multiview_background_playback"
+        private const val LEGACY_CHANNEL_ID = "multiview_background_playback"
+        private const val CHANNEL_ID = "multiview_aurora_console_v2"
+        private const val NOTIFICATION_GROUP = "xtra_multiview_aurora"
         private const val NOTIFICATION_ID = 1101
         private const val NOTIFICATION_REQUEST_CODE = 1102
         private const val REQUEST_CODE_MUTE_ALL = 1110
@@ -659,15 +665,19 @@ class MultiviewBackgroundPlaybackService : Service() {
         private fun ensureNotificationChannel(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            // Remove the old LOW-importance channel so HyperOS stops burying this inside "More notifications"
+            runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
             manager.createNotificationChannel(
                 NotificationChannel(
                     CHANNEL_ID,
                     context.getString(R.string.multiview_background_playback),
-                    NotificationManager.IMPORTANCE_LOW,
+                    NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply {
                     description = context.getString(R.string.multiview_background_playback_description)
                     setSound(null, null)
                     enableVibration(false)
+                    setShowBadge(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 },
             )
         }

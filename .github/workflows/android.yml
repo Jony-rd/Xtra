@@ -93,7 +93,11 @@ jobs:
           set -euo pipefail
           tag="${{ steps.version.outputs.release_tag }}"
           title="XtraTerrestrial v${{ steps.version.outputs.version_name }} (build ${{ steps.version.outputs.build_number }})"
-          notes="Automated ARM64 build #${{ steps.version.outputs.build_number }} (versionCode ${{ steps.version.outputs.version_code }})."
+          commit_notes="$(git log -1 --pretty=%b | sed -e '/^[[:space:]]*$/d' || true)"
+          if [[ -z "$commit_notes" ]]; then
+            commit_notes="$(git log -1 --pretty=%s)"
+          fi
+          notes="${commit_notes}"
           gh release create "$tag" "${{ steps.apk.outputs.apk_path }}" \
             --target "${{ github.sha }}" \
             --title "$title" \
