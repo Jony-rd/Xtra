@@ -288,9 +288,14 @@ class MultiviewSlotView(context: Context) : FrameLayout(context) {
         }
     }
 
+    private val deferredResponsiveUpdate = Runnable { updateResponsiveControls() }
+
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
         super.onSizeChanged(width, height, oldWidth, oldHeight)
-        updateResponsiveControls()
+        // Changing text size or visibility synchronously inside onSizeChanged/onLayout can
+        // leave topOverlay/metadataBar stuck with stale measured heights (clipping the heading).
+        removeCallbacks(deferredResponsiveUpdate)
+        post(deferredResponsiveUpdate)
     }
 
     private fun updateResponsiveControls() {
@@ -353,8 +358,16 @@ class MultiviewSlotView(context: Context) : FrameLayout(context) {
             sizeDp = (sizeDp - 0.4f).coerceAtLeast(minSizeDp)
         }
         val subSizeDp = (sizeDp - 1.2f).coerceAtLeast(4.2f)
-        binding.streamMetaHeadline.setTextSize(TypedValue.COMPLEX_UNIT_DIP, sizeDp)
-        binding.streamMetaSubline.setTextSize(TypedValue.COMPLEX_UNIT_DIP, subSizeDp)
+        val headlinePx = sizeDp * density
+        val subPx = subSizeDp * density
+        val changed = kotlin.math.abs(binding.streamMetaHeadline.textSize - headlinePx) > 0.5f ||
+            kotlin.math.abs(binding.streamMetaSubline.textSize - subPx) > 0.5f
+        if (changed) {
+            binding.streamMetaHeadline.setTextSize(TypedValue.COMPLEX_UNIT_DIP, sizeDp)
+            binding.streamMetaSubline.setTextSize(TypedValue.COMPLEX_UNIT_DIP, subSizeDp)
+            binding.metadataBar.requestLayout()
+            binding.topOverlay.requestLayout()
+        }
     }
 
     private fun updateStatus(snapshot: MultiviewPlaybackSnapshot?) {

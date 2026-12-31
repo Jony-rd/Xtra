@@ -1357,14 +1357,14 @@ internal object CompactSideStreamDeck {
         header.addView(removeBtn)
         card.addView(header)
 
-        // ---------- 2. Compact Horizontal Volume Slider + % ----------
+        // ---------- 2. Horizontal Volume Slider + % ----------
         val sliderRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(20),
-            ).apply { bottomMargin = dp(2) }
+                dp(28),
+            ).apply { bottomMargin = dp(3) }
         }
         slider = DjFaderView(
             context = context,
@@ -1389,7 +1389,7 @@ internal object CompactSideStreamDeck {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
-                0.86f,
+                0.84f,
             ).apply { bottomMargin = dp(3) }
         }
         val stepTextSize = if (isWideCard) 24f else 20f
@@ -1411,13 +1411,13 @@ internal object CompactSideStreamDeck {
         stepRow.addView(plusBtn)
         card.addView(stepRow)
 
-        // ---------- 4. Extra-Tall Full-Width Quality Pills (Auto, 1080, 720, 480, 360, 160) ----------
+        // ---------- 4. Full-Width Quality Pills (Auto, 1080, 720, 480, 360, 160) ----------
         val qualityRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
-                1.20f,
+                0.86f,
             )
         }
         val pills = mutableListOf<Pair<String?, TextView>>()

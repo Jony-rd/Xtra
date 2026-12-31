@@ -47,6 +47,39 @@ internal fun installLegacyClipLinkClicks(builder: SpannableStringBuilder) {
 }
 
 /**
+ * Optional interceptor registered by portrait MultiviewFragment so clicking a Twitch clip link
+ * in chat opens a compact floating corner preview instead of leaving multiview.
+ * Also carries a one-shot resume timestamp when expanding to the full clip player.
+ */
+internal object InlineClipPreviewHost {
+    var onClipSelected: ((url: String) -> Boolean)? = null
+
+    @Volatile
+    private var pendingSlug: String? = null
+
+    @Volatile
+    private var pendingPositionMs: Long = 0L
+
+    fun setPendingStartPosition(slug: String, positionMs: Long) {
+        if (slug.isBlank() || positionMs <= 500L) return
+        pendingSlug = slug.lowercase()
+        pendingPositionMs = positionMs
+    }
+
+    fun consumePendingStartPosition(slug: String?): Long? {
+        val target = slug?.lowercase() ?: return null
+        val savedSlug = pendingSlug ?: return null
+        if (savedSlug != target) return null
+        val pos = pendingPositionMs
+        pendingSlug = null
+        pendingPositionMs = 0L
+        return pos.takeIf { it > 500L }
+    }
+
+    fun extractSlug(url: String): String? = ChatClipPreviewLink.parse(url).firstOrNull()?.slug
+}
+
+/**
  * Opens a Twitch clip URL with the app's own player when possible, falling back
  * to a generic view intent. MainActivity handles twitch.tv clip links in-app.
  */
@@ -54,6 +87,7 @@ internal fun openClipInApp(context: Context, url: String) {
     val normalized = if (url.startsWith("http://", ignoreCase = true) ||
         url.startsWith("https://", ignoreCase = true)
     ) url else "https://$url"
+    if (InlineClipPreviewHost.onClipSelected?.invoke(normalized) == true) return
     val inApp = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
         setPackage(context.packageName)
         if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

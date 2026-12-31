@@ -139,14 +139,14 @@
                 android:src="@drawable/ic_hw_stream_deck" />
 
             <ImageButton
-                android:id="@+id/fillButton"
+                android:id="@+id/layoutButton"
                 android:layout_width="56dp"
                 android:layout_height="56dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/multiview_fill"
+                android:contentDescription="@string/multiview_layout"
                 android:padding="3dp"
                 android:scaleType="fitCenter"
-                android:src="@drawable/ic_hw_spiderweb_fill"
+                android:src="@drawable/ic_hw_pumpkin_layout"
                  />
 
             <ImageButton
@@ -161,14 +161,14 @@
                  />
 
             <ImageButton
-                android:id="@+id/layoutButton"
+                android:id="@+id/fillButton"
                 android:layout_width="56dp"
                 android:layout_height="56dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/multiview_layout"
+                android:contentDescription="@string/multiview_fill"
                 android:padding="3dp"
                 android:scaleType="fitCenter"
-                android:src="@drawable/ic_hw_pumpkin_layout"
+                android:src="@drawable/ic_hw_spiderweb_fill"
                  />
 
             <ImageButton

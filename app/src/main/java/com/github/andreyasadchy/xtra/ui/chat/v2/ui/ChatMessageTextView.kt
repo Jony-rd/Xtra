@@ -438,11 +438,23 @@ open class ChatMessageTextView private constructor(
             )
             setLineSpacing(ChatEventVisualTokens.lineSpacingExtraDp * density, 1f)
         } else {
+            var selfMessageStartPadding = initialPaddingStart
             when (row.backgroundStyle) {
                 ChatRowBackground.NORMAL,
                 ChatRowBackground.PERSONAL_HIGHLIGHT,
                 ChatRowBackground.EVENT,
                 -> setBackgroundColor(row.background)
+                ChatRowBackground.SELF_MESSAGE -> {
+                    val railWidth = (3f * density).roundToInt().coerceAtLeast(2)
+                    setBackground(
+                        ChatEventBackgroundDrawable(
+                            surfaceColor = row.background,
+                            railColor = com.github.andreyasadchy.xtra.ui.chat.DEFAULT_SELF_MESSAGE_RAIL_COLOR,
+                            railWidthPx = railWidth,
+                        ),
+                    )
+                    selfMessageStartPadding = layoutPaddingStart + maxOf(edgePadding, railWidth + (5f * density).roundToInt())
+                }
                 ChatRowBackground.FIRST_CHATTER_TINT -> setBackgroundColor(
                     chatRowBackgroundColor(
                         com.google.android.material.color.MaterialColors.getColor(this, R.attr.chatMessageFirstColor),
@@ -462,7 +474,7 @@ open class ChatMessageTextView private constructor(
                     ),
                 )
             }
-            setPaddingRelative(initialPaddingStart, initialPaddingTop, initialPaddingEnd, initialPaddingBottom)
+            setPaddingRelative(selfMessageStartPadding, initialPaddingTop, initialPaddingEnd, initialPaddingBottom)
             setLineSpacing(initialLineSpacingExtra, initialLineSpacingMultiplier)
         }
         gravity = Gravity.TOP or Gravity.START
@@ -1035,6 +1047,11 @@ open class ChatMessageTextView private constructor(
         val normalizedUrl = if (url.startsWith("http://", ignoreCase = true) ||
             url.startsWith("https://", ignoreCase = true)
         ) url else "https://$url"
+        if (onClipPreviewClick == null &&
+            com.github.andreyasadchy.xtra.ui.chat.InlineClipPreviewHost.onClipSelected?.invoke(normalizedUrl) == true
+        ) {
+            return
+        }
         (onClipPreviewClick ?: ::openTwitchUrlInApp)(normalizedUrl)
     }
 

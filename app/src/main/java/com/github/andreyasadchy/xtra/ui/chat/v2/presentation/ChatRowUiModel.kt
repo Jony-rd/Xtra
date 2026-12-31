@@ -37,6 +37,7 @@ data class ChatRowUiModel(
 enum class ChatRowBackground {
     NORMAL,
     PERSONAL_HIGHLIGHT,
+    SELF_MESSAGE,
     EVENT,
     FIRST_CHATTER_TINT,
     REWARD,

@@ -11,7 +11,8 @@ import com.github.andreyasadchy.xtra.util.prefs
 import com.github.andreyasadchy.xtra.util.tokenPrefs
 
 internal const val DEFAULT_CHAT_HIGHLIGHT_COLOR: Int = 0x80680E0E.toInt()
-internal const val DEFAULT_SELF_MESSAGE_HIGHLIGHT_COLOR: Int = 0x7A7C3AED.toInt()
+internal const val DEFAULT_SELF_MESSAGE_HIGHLIGHT_COLOR: Int = 0x4D00D4FF.toInt()
+internal const val DEFAULT_SELF_MESSAGE_RAIL_COLOR: Int = 0xFF00E5FF.toInt()
 
 private val CHAT_HIGHLIGHT_COLOR_PATTERN = Regex("#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
 private val CHAT_HIGHLIGHT_URL_PATTERN = Regex(

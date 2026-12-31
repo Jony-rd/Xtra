@@ -107,6 +107,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
     private val swipeBrightnessViewModel: PlayerSwipeBrightnessViewModel by activityViewModels()
     private var swipeGestureController: PlayerSwipeGestureController? = null
     private var swipeControllerIdentity: String? = null
+    private var floatingClipPreview: com.github.andreyasadchy.xtra.ui.multiview.ui.MultiviewFloatingClipPreview? = null
 
     // Toolbar buttons meant to hold your own artwork: full button = full
     // image, no padding. Add a button's id here to make it swap-only too.
@@ -250,6 +251,23 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         binding.chatHeader.apply {
             minimumHeight = dp(CHAT_HEADER_DP)
             updatePadding(top = 0, bottom = 0)
+        }
+        floatingClipPreview = com.github.andreyasadchy.xtra.ui.multiview.ui.MultiviewFloatingClipPreview(
+            context = requireContext(),
+            host = binding.chatContent,
+            scope = viewLifecycleOwner.lifecycleScope,
+        )
+        com.github.andreyasadchy.xtra.ui.chat.InlineClipPreviewHost.onClipSelected = { url ->
+            val currentBinding = _binding
+            val preview = floatingClipPreview
+            if (currentBinding != null && preview != null &&
+                !isEffectiveLandscape() && currentBinding.chatContainer.isVisible
+            ) {
+                preview.show(url)
+                true
+            } else {
+                false
+            }
         }
 
         childFragmentManager.setFragmentResultListener(
@@ -427,6 +445,9 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             setMultiviewPlaybackActive(false)
         }
         _binding?.multiviewScreenRoot?.onDispatchTouchListener = null
+        com.github.andreyasadchy.xtra.ui.chat.InlineClipPreviewHost.onClipSelected = null
+        floatingClipPreview?.release()
+        floatingClipPreview = null
         MultiviewStreamDeckDialog.dismiss()
         viewModel.stopRaidMonitoring()
         swipeGestureController?.release(restoreBrightness = true)
@@ -886,6 +907,11 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             if (state.fillVideo) R.string.multiview_fit else R.string.multiview_fill
         )
         binding.chatContainer.isVisible = state.chatVisible || specialSideChat
+        if (isEffectiveLandscape() || !binding.chatContainer.isVisible) {
+            floatingClipPreview?.dismiss()
+        } else {
+            floatingClipPreview?.updateSize()
+        }
         val identity = state.chatIdentity ?: state.activeIdentity
         binding.chatTitle.text =
             identity?.let { chatIdentity ->
@@ -1079,6 +1105,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             commitChatTransaction {
                 replace(R.id.chatContent, fragment, targetTag)
             }
+            _binding?.chatContent?.post { floatingClipPreview?.bringToFront() }
         } finally {
             isUpdatingChat = false
         }

@@ -262,6 +262,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
     private var compactPickerPreferenceListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
     private var chatEdgePaddingListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
     private var pendingChatSendResult: ChatSendResult? = null
+    private var sentConfirmationJob: Job? = null
 
     private data class ComposerRestoreState(
         val text: String,
@@ -4293,6 +4294,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 currentBinding.editText.clearFocus()
                 toggleEmoteMenu(false)
                 chatV2Renderer?.jumpToNewest()
+                showSentConfirmationStrip(submittedText, isError = false, replyId = submittedReplyId)
             }
             is ChatSendResult.Failure -> {
                 if (currentBinding.editText.text.isBlank()) {
@@ -4309,10 +4311,74 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                                 it.contains("Bearer", ignoreCase = true)
                     }
                     ?: getString(R.string.connection_error)
-                Snackbar.make(currentBinding.root, getString(R.string.chat_send_msg_error, safeMessage), Snackbar.LENGTH_LONG).show()
+                showSentConfirmationStrip(
+                    text = safeMessage,
+                    isError = true,
+                    replyId = submittedReplyId,
+                    retryText = submittedText,
+                )
             }
         }
         updateComposerButtons()
+    }
+
+    private fun showSentConfirmationStrip(
+        text: String,
+        isError: Boolean,
+        replyId: String? = null,
+        retryText: String? = null,
+    ) {
+        val currentBinding = _binding ?: return
+        sentConfirmationJob?.cancel()
+        val pill = currentBinding.sentConfirmationPill
+        val density = resources.displayMetrics.density
+        val bgColor = if (isError) Color.parseColor("#E03A0D18") else Color.parseColor("#D904252E")
+        val strokeColor = if (isError) Color.parseColor("#FF4D6D") else Color.parseColor("#00E5FF")
+        val textColor = if (isError) Color.parseColor("#FFE4E6") else Color.parseColor("#CCF6FF")
+        pill.background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 6f * density
+            setColor(bgColor)
+            setStroke((1f * density).toInt().coerceAtLeast(1), strokeColor)
+        }
+        pill.setTextColor(textColor)
+        pill.text = if (isError) {
+            "! Not sent: $text · Tap to retry"
+        } else {
+            "✓ Sent: $text"
+        }
+        pill.animate().cancel()
+        pill.alpha = 1f
+        pill.isVisible = true
+        if (isError && !retryText.isNullOrEmpty()) {
+            pill.isClickable = true
+            pill.setOnClickListener {
+                pill.isVisible = false
+                pill.setOnClickListener(null)
+                if (_binding?.editText?.text?.isBlank() == true) {
+                    _binding?.editText?.setText(retryText)
+                    _binding?.editText?.setSelection(retryText.length)
+                }
+                sendMessage(replyId = replyId)
+            }
+            sentConfirmationJob = viewLifecycleOwner.lifecycleScope.launch {
+                delay(6_000L)
+                pill.animate().alpha(0f).setDuration(220L).withEndAction {
+                    pill.isVisible = false
+                    pill.alpha = 1f
+                    pill.setOnClickListener(null)
+                }.start()
+            }
+        } else {
+            pill.isClickable = false
+            pill.setOnClickListener(null)
+            sentConfirmationJob = viewLifecycleOwner.lifecycleScope.launch {
+                delay(3_500L)
+                pill.animate().alpha(0f).setDuration(250L).withEndAction {
+                    pill.isVisible = false
+                    pill.alpha = 1f
+                }.start()
+            }
+        }
     }
 
     private fun setupSpamEmoteStrip() {
@@ -5020,6 +5086,8 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
         viewModel.setChatUsernameAutocompleteActive(false)
         pinnedMessageTimerJob?.cancel()
         pinnedMessageTimerJob = null
+        sentConfirmationJob?.cancel()
+        sentConfirmationJob = null
         pinnedMessageBinding = null
         captureActiveOverlayState()
         chatV2ViewportState = chatV2Renderer?.state ?: chatV2ViewportState

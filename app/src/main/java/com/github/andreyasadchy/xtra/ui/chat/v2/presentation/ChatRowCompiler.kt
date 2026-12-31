@@ -226,6 +226,7 @@ class ChatRowCompiler(
             pieces = pieces,
             background = activeHighlightColor ?: baseBackground,
             backgroundStyle = when {
+                isSelfHighlight -> ChatRowBackground.SELF_MESSAGE
                 activeHighlightColor != null -> ChatRowBackground.PERSONAL_HIGHLIGHT
                 hasFirstChatterTint -> ChatRowBackground.FIRST_CHATTER_TINT
                 hasRewardBackground -> ChatRowBackground.REWARD

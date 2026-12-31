@@ -2814,6 +2814,24 @@ class Media3Fragment : Media3PlayerFragment(), PlaybackVideoInfoHost, ClipEditor
                     }
                 ), Bundle.EMPTY
             )
+            val clipId = requireArguments().getString(KEY_CLIP_ID)
+            val pendingSeekMs = com.github.andreyasadchy.xtra.ui.chat.InlineClipPreviewHost
+                .consumePendingStartPosition(clipId)
+            if (pendingSeekMs != null && pendingSeekMs > 0L) {
+                var seeked = false
+                player.addListener(object : Player.Listener {
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (!seeked && playbackState == Player.STATE_READY) {
+                            seeked = true
+                            val target = pendingSeekMs.coerceAtMost(
+                                (player.duration - 250L).coerceAtLeast(0L),
+                            )
+                            if (target > 0L) player.seekTo(target)
+                            player.removeListener(this)
+                        }
+                    }
+                })
+            }
         }
     }
 

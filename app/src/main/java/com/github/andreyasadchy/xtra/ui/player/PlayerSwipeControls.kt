@@ -336,6 +336,19 @@ internal class PlayerSwipeGestureController(
         val targetHeight = boundsHeight.takeIf { it > 0 } ?: host.height
         val action = settings.actionAt(event.x, event.y, targetWidth, targetHeight)
         if (action == SwipeControlAction.OFF) return false
+        if (action == SwipeControlAction.VOLUME || action == SwipeControlAction.BRIGHTNESS) {
+            val topSystemInset = androidx.core.view.ViewCompat.getRootWindowInsets(host)
+                ?.getInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.statusBars() or
+                        androidx.core.view.WindowInsetsCompat.Type.displayCutout(),
+                )?.top ?: 0
+            // Keep the top screen edge reserved for pulling down Android Control Center / shade.
+            val screenDeadZonePx = max(topSystemInset + dp(40), dp(68))
+            val localDeadZonePx = max(dp(44), (targetHeight * 0.14f).roundToInt())
+            if (event.rawY <= screenDeadZonePx || event.y <= localDeadZonePx) {
+                return false
+            }
+        }
         val value = when (action) {
             SwipeControlAction.BRIGHTNESS -> brightness.currentBrightness(window)
             SwipeControlAction.VOLUME -> systemMediaVolume.currentFraction() ?: return false
