@@ -23,6 +23,7 @@ import com.github.andreyasadchy.xtra.repository.GraphQLRepository
 import com.github.andreyasadchy.xtra.repository.HelixRepository
 import com.github.andreyasadchy.xtra.repository.PlayerRepository
 import kotlinx.coroutines.delay
+import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewBackgroundControlBridge
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewPlaybackAuth
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewPlaybackCoordinator
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewPlaybackSnapshot
@@ -48,6 +49,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.X509TrustManager
+import kotlin.math.roundToInt
 
 class MultiviewViewModel(
     private val applicationContext: Context,
@@ -67,6 +69,7 @@ class MultiviewViewModel(
     val playback: StateFlow<Map<String, MultiviewPlaybackSnapshot>> = _playback.asStateFlow()
     private val bannerUrlCache = ConcurrentHashMap<String, String>()
     private val previousNonAudioQualityOverrides = mutableMapOf<String, String?>()
+    private val lastNonZeroVolumes = mutableMapOf<String, Float>()
     private var raidMonitoringJob: Job? = null
     private var backgroundDropsAutoClaimJob: Job? = null
     private var raidMonitor: MultiviewRaidMonitor? = null
@@ -154,6 +157,10 @@ class MultiviewViewModel(
         },
         onStreamMetadataRefreshed = ::applyRefreshedStreamMetadata,
     )
+
+    init {
+        attachBackgroundControlBridge()
+    }
 
     fun initialize(initialStream: Stream?) {
         val current = _state.value
@@ -740,6 +747,7 @@ class MultiviewViewModel(
     }
 
     override fun onCleared() {
+        MultiviewBackgroundControlBridge.detach(this)
         backgroundDropsAutoClaimJob?.cancel()
         backgroundDropsAutoClaimJob = null
         stopRaidMonitoring()
@@ -820,6 +828,71 @@ class MultiviewViewModel(
         savedStateHandle[KEY_OVERRIDES] = HashMap(next.qualityOverrides)
         savedStateHandle[KEY_AUDIO_VOLUMES] = HashMap(next.audioVolumes)
         if (persist) persistSession(next)
+        next.audioVolumes.forEach { (id, vol) ->
+            if (vol > 0.001f) lastNonZeroVolumes[id.lowercase()] = vol
+        }
+        MultiviewBackgroundControlBridge.notifyChanged()
+    }
+
+    private fun attachBackgroundControlBridge() {
+        MultiviewBackgroundControlBridge.attach(
+            owner = this,
+            snapshotProvider = {
+                val current = _state.value
+                current.streams.mapNotNull { stream ->
+                    val id = MultiviewSessionReducer.stableIdentity(stream) ?: return@mapNotNull null
+                    val name = stream.channelName?.takeIf { it.isNotBlank() }
+                        ?: stream.channelLogin?.takeIf { it.isNotBlank() }
+                        ?: id
+                    MultiviewBackgroundControlBridge.StreamItem(
+                        identity = id,
+                        displayName = name,
+                        avatarUrl = stream.channelImage ?: stream.channelImageURL,
+                        volume = audioVolume(id),
+                    )
+                }
+            },
+            onAdjustVolume = { identity, deltaPct ->
+                val curPct = (audioVolume(identity) * 100f).roundToInt()
+                val nextPct = (curPct + deltaPct).coerceIn(0, 100)
+                setAudioVolume(identity, nextPct / 100f)
+            },
+            onToggleMute = { identity ->
+                val currentVol = audioVolume(identity)
+                val target = if (currentVol > 0.001f) {
+                    lastNonZeroVolumes[identity.lowercase()] = currentVol
+                    0f
+                } else {
+                    lastNonZeroVolumes[identity.lowercase()]?.takeIf { it > 0.001f }
+                        ?: defaultAudioVolume().takeIf { it > 0.001f }
+                        ?: 1f
+                }
+                setAudioVolume(identity, target)
+            },
+            onMuteAllToggle = {
+                val current = _state.value
+                val identities = current.streams.mapNotNull(MultiviewSessionReducer::stableIdentity)
+                val anyAudible = identities.any { (audioVolume(it) * 100f).roundToInt() > 0 }
+                val updatedVolumes = current.audioVolumes.toMutableMap()
+                if (anyAudible) {
+                    identities.forEach { id ->
+                        val v = audioVolume(id)
+                        if (v > 0.001f) lastNonZeroVolumes[id.lowercase()] = v
+                        updatedVolumes[id] = 0f
+                    }
+                } else {
+                    val fallback = defaultAudioVolume().takeIf { it > 0.001f } ?: 1f
+                    identities.forEachIndexed { idx, id ->
+                        val restored = lastNonZeroVolumes[id.lowercase()]?.takeIf { it > 0.001f }
+                        updatedVolumes[id] = restored ?: if (idx == 0) fallback else 0f
+                    }
+                }
+                update(current.copy(audioVolumes = updatedVolumes))
+            },
+            onStopAll = {
+                releaseAll()
+            },
+        )
     }
 
     private fun persistSession(state: MultiviewSessionState) {
