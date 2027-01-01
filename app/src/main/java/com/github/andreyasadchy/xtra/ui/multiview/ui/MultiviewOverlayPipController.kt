@@ -110,31 +110,40 @@ object MultiviewOverlayPipController {
         onExpandCallback = onExpand
         onCloseCallback = onClose
 
+        // Always use the compact chat-free portrait grid plan so 2-stream landscape
+        // never leaves an empty black chat hole, matching existing Multiview PiP shape.
         val plan = MultiviewLayoutManager.plan(
             identities = state.identities,
             activeIdentity = state.activeIdentity,
             mode = state.layoutMode,
             focusedIdentity = state.focusedIdentity,
-            landscape = isLandscape,
+            landscape = false,
             chatVisible = false,
             fillVideo = state.fillVideo,
         )
         currentPlacements = plan.placements
         aspectRatio = when {
-            aspectRatioHint > 0f && aspectRatioHint.isFinite() -> aspectRatioHint.coerceIn(0.42f, 2.4f)
-            isLandscape -> 16f / 9f
             plan.portraitHeightWidthRatio > 0f && plan.portraitHeightWidthRatio.isFinite() ->
                 (1f / plan.portraitHeightWidthRatio).coerceIn(0.42f, 2.4f)
+            aspectRatioHint > 0f && aspectRatioHint.isFinite() -> aspectRatioHint.coerceIn(0.42f, 2.4f)
             else -> 1f
         }
 
         val (screenW, screenH) = fullScreenSize(wm, appContext)
-        val minW = dp(120)
+        val minW = dp(110)
         val maxW = (screenW * 0.92f).roundToInt().coerceAtLeast(minW)
-        val defaultW = (screenW * 0.56f).roundToInt().coerceIn(minW, maxW)
+        val maxH = (screenH * 0.72f).roundToInt().coerceAtLeast(dp(72))
+        val portraitBaseW = minOf(screenW, screenH)
+        val defaultW = (portraitBaseW * 0.56f).roundToInt().coerceIn(minW, maxW)
         val prefs = appContext.prefs()
-        val widthPx = prefs.getInt(PREF_WIDTH, defaultW).coerceIn(minW, maxW)
-        val heightPx = (widthPx / aspectRatio).roundToInt().coerceIn(dp(72), (screenH * 0.72f).roundToInt())
+        val (widthPx, heightPx) = fitSizeToAspect(
+            desiredW = prefs.getInt(PREF_WIDTH, defaultW),
+            ratio = aspectRatio,
+            minW = minW,
+            maxW = maxW,
+            minH = dp(64),
+            maxH = maxH,
+        )
 
         val defaultX = (screenW - widthPx).coerceAtLeast(0)
         val defaultY = 0
@@ -369,11 +378,17 @@ object MultiviewOverlayPipController {
             object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 override fun onScale(detector: ScaleGestureDetector): Boolean {
                     val (screenW, screenH) = fullScreenSize(wm, appContext)
-                    val minW = dp(120)
+                    val minW = dp(110)
                     val maxW = (screenW * 0.92f).roundToInt().coerceAtLeast(minW)
-                    val nextW = (params.width * detector.scaleFactor).roundToInt().coerceIn(minW, maxW)
-                    val maxH = (screenH * 0.72f).roundToInt()
-                    val nextH = (nextW / aspectRatio).roundToInt().coerceIn(dp(72), maxH)
+                    val maxH = (screenH * 0.72f).roundToInt().coerceAtLeast(dp(64))
+                    val (nextW, nextH) = fitSizeToAspect(
+                        desiredW = (params.width * detector.scaleFactor).roundToInt(),
+                        ratio = aspectRatio,
+                        minW = minW,
+                        maxW = maxW,
+                        minH = dp(64),
+                        maxH = maxH,
+                    )
                     if (nextW == params.width && nextH == params.height) return true
 
                     val centerX = params.x + params.width / 2f
@@ -477,6 +492,28 @@ object MultiviewOverlayPipController {
             val dm = context.resources.displayMetrics
             dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
         }
+    }
+
+    private fun fitSizeToAspect(
+        desiredW: Int,
+        ratio: Float,
+        minW: Int,
+        maxW: Int,
+        minH: Int,
+        maxH: Int,
+    ): Pair<Int, Int> {
+        val safeRatio = ratio.coerceIn(0.42f, 2.4f)
+        var w = desiredW.coerceIn(minW, maxW)
+        var h = (w / safeRatio).roundToInt()
+        if (h > maxH) {
+            h = maxH
+            w = (h * safeRatio).roundToInt().coerceIn(minW, maxW)
+            h = (w / safeRatio).roundToInt().coerceAtMost(maxH)
+        } else if (h < minH) {
+            h = minH
+            w = (h * safeRatio).roundToInt().coerceIn(minW, maxW)
+        }
+        return w.coerceAtLeast(1) to h.coerceAtLeast(1)
     }
 
     private fun clampX(x: Int, width: Int, screenW: Int): Int {
