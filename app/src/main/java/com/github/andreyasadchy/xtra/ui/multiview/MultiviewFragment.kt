@@ -2,6 +2,8 @@ package com.github.andreyasadchy.xtra.ui.multiview
 
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.Intent
 import android.graphics.Color
@@ -363,16 +365,22 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         }
         enterImmersiveMode()
         (activity as? MainActivity)?.prepareMultiviewPictureInPicture()
-        val returningFromOverlay = MultiviewOverlayPipController.isActive
-        if (returningFromOverlay) {
+        if (MultiviewOverlayPipController.isActive) {
             MultiviewOverlayPipController.dismiss(stopPlayback = false)
         }
         viewModel.onStart()
-        if (returningFromOverlay) {
+        // Always re-attach every live slot TextureView unconditionally so returning from
+        // overlay PiP (even if the overlay already detached first) never shows a black screen.
+        renderedLayoutKey = null
+        slotViews.forEach { (identity, slotView) ->
+            viewModel.playbackCoordinator.attach(identity, slotView.playerView)
+        }
+        render()
+        _binding?.videoGrid?.post {
+            if (_binding == null || !isAdded) return@post
             slotViews.forEach { (identity, slotView) ->
                 viewModel.playbackCoordinator.attach(identity, slotView.playerView)
             }
-            render()
         }
     }
 
@@ -2008,7 +2016,28 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
                             Intent.FLAG_ACTIVITY_SINGLE_TOP,
                     )
                 }
-                runCatching { appContext.startActivity(intent) }
+                val pi = PendingIntent.getActivity(
+                    appContext,
+                    2099,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                val sent = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        val opts = ActivityOptions.makeBasic()
+                            .setPendingIntentBackgroundActivityStartMode(
+                                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                            )
+                            .toBundle()
+                        pi.send(appContext, 0, null, null, null, null, opts)
+                    } else {
+                        pi.send()
+                    }
+                    true
+                }.getOrDefault(false)
+                if (!sent) {
+                    runCatching { appContext.startActivity(intent) }
+                }
             },
             onClose = {
                 val keepPlaying = appContext.prefs().getBoolean(C.PLAYER_KEEP_PLAYING_AFTER_PIP_CLOSED, false)

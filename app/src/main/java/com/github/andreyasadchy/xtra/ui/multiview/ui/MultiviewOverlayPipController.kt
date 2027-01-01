@@ -73,6 +73,9 @@ object MultiviewOverlayPipController {
     private val hideControlsRunnable = Runnable {
         controlsOverlay?.visibility = View.GONE
     }
+    private val delayedExpandDismissRunnable = Runnable {
+        dismissInternal(stopPlayback = false)
+    }
 
     @Volatile
     var isActive: Boolean = false
@@ -303,6 +306,7 @@ object MultiviewOverlayPipController {
 
     private fun dismissInternal(stopPlayback: Boolean) {
         mainHandler.removeCallbacks(hideControlsRunnable)
+        mainHandler.removeCallbacks(delayedExpandDismissRunnable)
         val coordinator = coordinatorRef
         tileViews.forEach { (identity, view) ->
             runCatching { coordinator?.detach(identity, view) }
@@ -365,9 +369,13 @@ object MultiviewOverlayPipController {
                 }
 
                 override fun onDoubleTap(e: MotionEvent): Boolean {
-                    val expandCb = onExpandCallback
-                    dismissInternal(stopPlayback = false)
-                    expandCb?.invoke()
+                    // Launch MainActivity FIRST while the TYPE_APPLICATION_OVERLAY window is
+                    // still visible so Android 14+/HyperOS grants background-launch exemption.
+                    // MultiviewFragment.onStart() immediately dismisses this overlay; the
+                    // delayed runnable is a safety fallback if already visible.
+                    onExpandCallback?.invoke()
+                    mainHandler.removeCallbacks(delayedExpandDismissRunnable)
+                    mainHandler.postDelayed(delayedExpandDismissRunnable, 350L)
                     return true
                 }
             },
@@ -433,7 +441,8 @@ object MultiviewOverlayPipController {
                         }
                         if (isDragging) {
                             val (screenW, screenH) = fullScreenSize(wm, appContext)
-                            params.x = clampX((initialX + dx).roundToInt(), params.width, screenW)
+                            val rawX = (initialX + dx).roundToInt()
+                            params.x = clampXWithEdgePeek(rawX, params.width, screenW)
                             params.y = clampY((initialY + dy).roundToInt(), params.height, screenH)
                             runCatching { wm.updateViewLayout(root, params) }
                         }
@@ -441,6 +450,13 @@ object MultiviewOverlayPipController {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (isDragging) {
+                        val (screenW, screenH) = fullScreenSize(wm, appContext)
+                        val settledX = settleEdgePeekX(params.x, params.width, screenW)
+                        if (settledX != params.x) {
+                            params.x = settledX
+                            runCatching { wm.updateViewLayout(root, params) }
+                        }
+                        params.y = clampY(params.y, params.height, screenH)
                         appContext.prefs().edit()
                             .putInt(PREF_X, params.x)
                             .putInt(PREF_Y, params.y)
@@ -517,8 +533,32 @@ object MultiviewOverlayPipController {
     }
 
     private fun clampX(x: Int, width: Int, screenW: Int): Int {
-        val minVisible = dp(48).coerceAtMost(width)
-        return x.coerceIn(-width + minVisible, screenW - minVisible)
+        // Default bounds keep the sharp edges strictly flush inside the left/right screen edges
+        val maxX = (screenW - width).coerceAtLeast(0)
+        return x.coerceIn(0, maxX)
+    }
+
+    private fun clampXWithEdgePeek(rawX: Int, width: Int, screenW: Int): Int {
+        val maxFlushX = (screenW - width).coerceAtLeast(0)
+        val pushThreshold = dp(52)
+        val peek = dp(38).coerceAtMost(width)
+        return when {
+            rawX < -pushThreshold -> (-width + peek).coerceAtMost(0)
+            rawX < 0 -> 0
+            rawX > maxFlushX + pushThreshold -> (screenW - peek).coerceAtLeast(maxFlushX)
+            rawX > maxFlushX -> maxFlushX
+            else -> rawX
+        }
+    }
+
+    private fun settleEdgePeekX(x: Int, width: Int, screenW: Int): Int {
+        val maxFlushX = (screenW - width).coerceAtLeast(0)
+        val peek = dp(38).coerceAtMost(width)
+        return when {
+            x < 0 -> (-width + peek).coerceAtMost(0)
+            x > maxFlushX -> (screenW - peek).coerceAtLeast(maxFlushX)
+            else -> x
+        }
     }
 
     private fun clampY(y: Int, height: Int, screenH: Int): Int {

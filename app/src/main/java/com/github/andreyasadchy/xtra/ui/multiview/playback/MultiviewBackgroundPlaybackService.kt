@@ -370,6 +370,15 @@ class MultiviewBackgroundPlaybackService : Service() {
         expandedViews.setOnClickPendingIntent(R.id.auroraMuteAllBtn, muteAllIntent)
         expandedViews.setOnClickPendingIntent(R.id.auroraStopBtn, stopIntent)
 
+        val count = streams.size.coerceIn(1, MAX_PODS)
+        val podDpW = (328f - (count - 1) * 5f) / count
+        val podBgW = (podDpW * (88f / 150f)).roundToInt().coerceIn(44, 196)
+        val podBgDensity = (podBgW / podDpW).coerceIn(0.48f, 1.0f)
+        val pillDpW = (podDpW - 8f).coerceAtLeast(48f)
+        val volPillH = 32
+        val volPillDensity = volPillH / 22f
+        val volPillW = (pillDpW * volPillDensity).roundToInt().coerceIn(88, 460)
+
         for (i in 0 until MAX_PODS) {
             val ids = POD_IDS[i]
             val compactAvatarId = COMPACT_AVATAR_IDS[i]
@@ -403,9 +412,9 @@ class MultiviewBackgroundPlaybackService : Service() {
             expandedViews.setImageViewBitmap(
                 ids.podBg,
                 AuroraNotificationArt.renderPodBackground(
-                    widthPx = 52,
+                    widthPx = podBgW,
                     heightPx = 88,
-                    density = 0.68f,
+                    density = podBgDensity,
                     accentColor = accent,
                 ),
             )
@@ -423,9 +432,9 @@ class MultiviewBackgroundPlaybackService : Service() {
             expandedViews.setImageViewBitmap(
                 ids.volPill,
                 AuroraNotificationArt.renderVolumePill(
-                    widthPx = 108,
-                    heightPx = 30,
-                    density = 1.36f,
+                    widthPx = volPillW,
+                    heightPx = volPillH,
+                    density = volPillDensity,
                     percent = pct,
                     accentColor = accent,
                     isMuted = isMuted,
@@ -479,6 +488,9 @@ class MultiviewBackgroundPlaybackService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
+        // Note: Do NOT call setSilent(true) or setGroup(...) here — HyperOS treats both
+        // as signals to fold the card into "More notifications". Sound/vibration stay off
+        // via the channel's setSound(null, null) + enableVibration(false).
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle(headerTitle)
@@ -487,13 +499,11 @@ class MultiviewBackgroundPlaybackService : Service() {
             .setCustomBigContentView(expandedViews)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setGroup(NOTIFICATION_GROUP)
             .setSortKey("0000_multiview")
             .setShowWhen(false)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
-            .setSilent(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(contentIntent)
             .build()
@@ -573,8 +583,8 @@ class MultiviewBackgroundPlaybackService : Service() {
 
     companion object {
         private const val LEGACY_CHANNEL_ID = "multiview_background_playback"
-        private const val CHANNEL_ID = "multiview_aurora_console_v2"
-        private const val NOTIFICATION_GROUP = "xtra_multiview_aurora"
+        private const val LEGACY_CHANNEL_ID_V2 = "multiview_aurora_console_v2"
+        private const val CHANNEL_ID = "multiview_aurora_console_v3"
         private const val NOTIFICATION_ID = 1101
         private const val NOTIFICATION_REQUEST_CODE = 1102
         private const val REQUEST_CODE_MUTE_ALL = 1110
@@ -665,8 +675,9 @@ class MultiviewBackgroundPlaybackService : Service() {
         private fun ensureNotificationChannel(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            // Remove the old LOW-importance channel so HyperOS stops burying this inside "More notifications"
+            // Remove older channels so HyperOS registers a clean active-shade channel
             runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
+            runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ID_V2) }
             manager.createNotificationChannel(
                 NotificationChannel(
                     CHANNEL_ID,
