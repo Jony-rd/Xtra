@@ -321,6 +321,7 @@ object C {
     const val MULTIVIEW_QUALITY_MODE = "multiview_quality_mode"
     const val MULTIVIEW_SESSION = "multiview_session"
     const val MULTIVIEW_RAIDS = "multiview_raids"
+    const val MULTIVIEW_OVERLAY_PIP = "multiview_overlay_pip"
     const val MULTIVIEW_WATCH_CREDIT_MODE = "multiview_watch_credit_mode"
     const val PLAYER_SHOW_UPTIME = "player_show_uptime"
     const val PROXY_PLAYBACK_ACCESS_TOKEN = "proxy_playback_access_token"

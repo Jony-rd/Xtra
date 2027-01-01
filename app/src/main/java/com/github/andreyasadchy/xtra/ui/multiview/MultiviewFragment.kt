@@ -3,13 +3,16 @@ package com.github.andreyasadchy.xtra.ui.multiview
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.content.ClipData
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Parcelable
+import android.provider.Settings
 import android.view.DragEvent
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -44,12 +47,15 @@ import com.github.andreyasadchy.xtra.databinding.PlayerVolumeBinding
 import com.github.andreyasadchy.xtra.model.ui.Stream
 import com.github.andreyasadchy.xtra.ui.chat.ChatFragment
 import com.github.andreyasadchy.xtra.ui.main.MainActivity
+import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewBackgroundControlBridge
+import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewBackgroundPlaybackService
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewPlaybackSnapshot
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewQualityMode
 import com.github.andreyasadchy.xtra.ui.multiview.ui.AddMultiviewStreamsSheet
 import com.github.andreyasadchy.xtra.ui.multiview.ui.MultiviewLayoutManager
 import com.github.andreyasadchy.xtra.ui.multiview.ui.MultiviewLayoutMode
 import com.github.andreyasadchy.xtra.ui.multiview.ui.MultiviewLayoutPlan
+import com.github.andreyasadchy.xtra.ui.multiview.ui.MultiviewOverlayPipController
 import com.github.andreyasadchy.xtra.ui.multiview.ui.MultiviewSlotView
 import com.github.andreyasadchy.xtra.ui.multiview.ui.MultiviewStreamDeckDialog
 import com.github.andreyasadchy.xtra.ui.multiview.ui.StreamDeckKnobSide
@@ -223,7 +229,7 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             }
         }
         binding.fillButton.setOnClickListener { viewModel.setFillVideo(!latestState.fillVideo) }
-        binding.pipButton.setOnClickListener { (activity as? MainActivity)?.launchFloatingWindowOrPip() }
+        binding.pipButton.setOnClickListener { launchMultiviewPip() }
         binding.seekToLiveButton.setOnClickListener { seekAllToLive(forceReload = false) }
         binding.seekToLiveButton.setOnLongClickListener {
             seekAllToLive(forceReload = true)
@@ -357,7 +363,17 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         }
         enterImmersiveMode()
         (activity as? MainActivity)?.prepareMultiviewPictureInPicture()
+        val returningFromOverlay = MultiviewOverlayPipController.isActive
+        if (returningFromOverlay) {
+            MultiviewOverlayPipController.dismiss(stopPlayback = false)
+        }
         viewModel.onStart()
+        if (returningFromOverlay) {
+            slotViews.forEach { (identity, slotView) ->
+                viewModel.playbackCoordinator.attach(identity, slotView.playerView)
+            }
+            render()
+        }
     }
 
     override fun onStop() {
@@ -376,8 +392,8 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
             super.onStop()
             return
         }
-        val inPictureInPicture = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-            requireActivity().isInPictureInPictureMode
+        val inPictureInPicture = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+            requireActivity().isInPictureInPictureMode) || MultiviewOverlayPipController.isActive
         val allowBackground = !suppressBackgroundOnNextStop
         suppressBackgroundOnNextStop = false
         viewModel.onStop(allowBackground = allowBackground, inPictureInPicture = inPictureInPicture)
@@ -1928,6 +1944,82 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
         val location = IntArray(2)
         vg.getLocationOnScreen(location)
         return android.graphics.Rect(location[0], location[1], location[0] + vg.width, location[1] + vg.height)
+    }
+
+    private fun launchMultiviewPip() {
+        val mainActivity = activity as? MainActivity ?: return
+        val appContext = mainActivity.applicationContext
+        val prefs = appContext.prefs()
+        val useOverlayPip = prefs.getBoolean(C.MULTIVIEW_OVERLAY_PIP, true)
+        if (!useOverlayPip || latestState.streams.isEmpty()) {
+            mainActivity.launchFloatingWindowOrPip()
+            return
+        }
+        if (!MultiviewOverlayPipController.canDrawOverlays(appContext)) {
+            Toast.makeText(
+                mainActivity,
+                R.string.multiview_overlay_pip_permission_prompt,
+                Toast.LENGTH_LONG,
+            ).show()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                runCatching {
+                    mainActivity.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${appContext.packageName}"),
+                        ),
+                    )
+                }
+            }
+            return
+        }
+        MultiviewStreamDeckDialog.dismiss()
+        swipeGestureController?.endSession(restoreBrightness = true)
+        val landscape = isEffectiveLandscape()
+        val ratioHint = if (landscape) {
+            val vg = _binding?.videoGrid
+            if (vg != null && vg.width > 0 && vg.height > 0) {
+                (vg.width.toFloat() / vg.height.toFloat()).coerceIn(0.42f, 2.4f)
+            } else {
+                16f / 9f
+            }
+        } else {
+            calculateGridAspectRatio().toFloat()
+        }
+        MultiviewBackgroundPlaybackService.start(appContext)
+        val shown = MultiviewOverlayPipController.show(
+            context = appContext,
+            coordinator = viewModel.playbackCoordinator,
+            state = latestState,
+            isLandscape = landscape,
+            aspectRatioHint = ratioHint,
+            isAnyAudible = {
+                val streams = MultiviewBackgroundControlBridge.snapshot()
+                streams.any { (it.volume * 100f).roundToInt() > 0 }
+            },
+            onToggleMuteAll = {
+                MultiviewBackgroundControlBridge.toggleMuteAll()
+            },
+            onExpand = {
+                val intent = Intent(appContext, MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                    )
+                }
+                runCatching { appContext.startActivity(intent) }
+            },
+            onClose = {
+                val keepPlaying = appContext.prefs().getBoolean(C.PLAYER_KEEP_PLAYING_AFTER_PIP_CLOSED, false)
+                viewModel.onStop(allowBackground = keepPlaying, inPictureInPicture = false)
+            },
+        )
+        if (shown) {
+            mainActivity.moveTaskToBack(true)
+        } else {
+            mainActivity.launchFloatingWindowOrPip()
+        }
     }
 
     fun prepareForPictureInPicture() {

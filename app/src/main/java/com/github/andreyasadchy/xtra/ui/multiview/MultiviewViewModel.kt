@@ -30,6 +30,7 @@ import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewPlaybackSnap
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewQualityMode
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewQualityPolicy
 import com.github.andreyasadchy.xtra.ui.multiview.ui.MultiviewLayoutMode
+import com.github.andreyasadchy.xtra.ui.multiview.ui.MultiviewOverlayPipController
 import com.github.andreyasadchy.xtra.util.C
 import com.github.andreyasadchy.xtra.util.TwitchApiHelper
 import com.github.andreyasadchy.xtra.util.httpProxyHost
@@ -411,6 +412,7 @@ class MultiviewViewModel(
     }
 
     fun releaseAll() {
+        MultiviewOverlayPipController.dismiss(stopPlayback = false)
         playbackCoordinator.releaseAll()
         watchCreditTracker?.clearMultiviewState()
     }
@@ -747,6 +749,7 @@ class MultiviewViewModel(
     }
 
     override fun onCleared() {
+        MultiviewOverlayPipController.dismiss(stopPlayback = false)
         MultiviewBackgroundControlBridge.detach(this)
         backgroundDropsAutoClaimJob?.cancel()
         backgroundDropsAutoClaimJob = null
