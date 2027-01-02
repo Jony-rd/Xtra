@@ -147,6 +147,7 @@ class MultiviewBackgroundPlaybackService : Service() {
     private var appIconBitmap: Bitmap? = null
     private var speakerOnBitmap: Bitmap? = null
     private var speakerOffBitmap: Bitmap? = null
+    private var isStopping = false
 
     override fun onCreate() {
         super.onCreate()
@@ -183,6 +184,7 @@ class MultiviewBackgroundPlaybackService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                isStopping = true
                 MultiviewBackgroundControlBridge.stopAll()
                 stopSelfCleanly()
             }
@@ -205,14 +207,20 @@ class MultiviewBackgroundPlaybackService : Service() {
                 MultiviewBackgroundControlBridge.toggleMuteAll()
                 scheduleRender()
             }
+            ACTION_RESTORE -> {
+                if (!isStopping && MultiviewBackgroundControlBridge.snapshot().isNotEmpty()) {
+                    scheduleRender()
+                }
+            }
             ACTION_REFRESH, null -> {
-                scheduleRender()
+                if (!isStopping) scheduleRender()
             }
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        isStopping = true
         MultiviewBackgroundControlBridge.unregisterService(this)
         assetFetchJob?.cancel()
         assetFetchJob = null
@@ -224,6 +232,7 @@ class MultiviewBackgroundPlaybackService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     internal fun scheduleRender() {
+        if (isStopping) return
         val streams = MultiviewBackgroundControlBridge.snapshot().take(MAX_PODS)
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         manager?.notify(NOTIFICATION_ID, buildNotification(streams))
@@ -275,7 +284,7 @@ class MultiviewBackgroundPlaybackService : Service() {
                     }
                 }
             }
-            if (updated) {
+            if (updated && !isStopping) {
                 val latest = MultiviewBackgroundControlBridge.snapshot().take(MAX_PODS)
                 val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 manager?.notify(NOTIFICATION_ID, buildNotification(latest))
@@ -491,7 +500,8 @@ class MultiviewBackgroundPlaybackService : Service() {
         // Note: Do NOT call setSilent(true) or setGroup(...) here — HyperOS treats both
         // as signals to fold the card into "More notifications". Sound/vibration stay off
         // via the channel's setSound(null, null) + enableVibration(false).
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val deleteIntent = serviceActionPendingIntent(ACTION_RESTORE, REQUEST_CODE_RESTORE)
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle(headerTitle)
             .setContentText(getString(R.string.multiview_background_playback_description))
@@ -504,9 +514,15 @@ class MultiviewBackgroundPlaybackService : Service() {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
+            .setAutoCancel(false)
             .setOnlyAlertOnce(true)
             .setContentIntent(contentIntent)
+            .setDeleteIntent(deleteIntent)
             .build()
+        notification.flags = notification.flags or
+            Notification.FLAG_NO_CLEAR or
+            Notification.FLAG_ONGOING_EVENT
+        return notification
     }
 
     private fun serviceActionPendingIntent(
@@ -589,11 +605,13 @@ class MultiviewBackgroundPlaybackService : Service() {
         private const val NOTIFICATION_REQUEST_CODE = 1102
         private const val REQUEST_CODE_MUTE_ALL = 1110
         private const val REQUEST_CODE_STOP = 1111
+        private const val REQUEST_CODE_RESTORE = 1112
         private const val REQUEST_CODE_POD_BASE = 1120
         private const val MAX_PODS = 4
         private const val VOLUME_STEP_PCT = 5
 
         private const val ACTION_STOP = "com.github.andreyasadchy.xtra.action.STOP_MULTIVIEW_BACKGROUND"
+        private const val ACTION_RESTORE = "com.github.andreyasadchy.xtra.action.RESTORE_MULTIVIEW_NOTIFICATION"
         private const val ACTION_STEP_VOLUME = "com.github.andreyasadchy.xtra.action.MULTIVIEW_STEP_VOLUME"
         private const val ACTION_TOGGLE_MUTE = "com.github.andreyasadchy.xtra.action.MULTIVIEW_TOGGLE_MUTE"
         private const val ACTION_MUTE_ALL = "com.github.andreyasadchy.xtra.action.MULTIVIEW_MUTE_ALL"
