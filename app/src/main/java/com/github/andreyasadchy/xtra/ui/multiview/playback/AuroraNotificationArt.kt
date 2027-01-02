@@ -20,10 +20,12 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Renders high-DPI backgrounds and avatars for the Aurora Console multiview notification:
+ * Renders high-DPI Studio Dual-Key visuals for the Multiview Aurora Console notification:
  * - Obsidian smoked-glass base with subtle streamer-colored edge washes
- * - Dense, ultra-fine 1-pixel micro-glitter fabric dust (no circles, stars, or halos)
- * - Sharp 90-degree flat volume bar fill (cards, borders, buttons, and text use native XML)
+ * - Strictly 1-pixel raw micro-glitter dust specks (no big dots, stars, or halos)
+ * - Glowing tinted 3D stream card interiors fading into smoked dark glass
+ * - Smoky active-streamer master gradient bar fill with bright edge cursor tip
+ * - Muted avatar treatment with subtle rose mute badge
  */
 internal object AuroraNotificationArt {
 
@@ -32,6 +34,9 @@ internal object AuroraNotificationArt {
         heightPx: Int,
         density: Float,
         accentColors: List<Int>,
+        mutedFlags: List<Boolean> = emptyList(),
+        glowStrength: Float = 0.75f,
+        glitterScale: Float = 1.2f,
         seed: Long = 20261231L,
     ): Bitmap {
         val w = widthPx.coerceAtLeast(180)
@@ -39,22 +44,23 @@ internal object AuroraNotificationArt {
         val isCompact = h < 100
         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        val corner = (if (isCompact) 14f else 18f) * density
+        val corner = (if (isCompact) 13f else 15f) * density
         val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
         val colors = normalizeColors(accentColors)
+        val glow = glowStrength.coerceIn(0f, 1.5f)
         val clipPath = Path().apply { addRoundRect(rect, corner, corner, Path.Direction.CW) }
 
         canvas.save()
         canvas.clipPath(clipPath)
 
-        // Deep obsidian fabric-like base
+        // Deep smoked obsidian base
         val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f, 0f, w.toFloat(), h.toFloat(),
                 intArrayOf(
-                    Color.parseColor("#FC090A10"),
-                    Color.parseColor("#FC0C0D16"),
-                    Color.parseColor("#FC08090F"),
+                    Color.parseColor("#FC090B12"),
+                    Color.parseColor("#FC0E1119"),
+                    Color.parseColor("#FC080A10"),
                 ),
                 null,
                 Shader.TileMode.CLAMP,
@@ -62,85 +68,95 @@ internal object AuroraNotificationArt {
         }
         canvas.drawRect(rect, basePaint)
 
-        // Subtle atmospheric streamer color washes from edges
-        val spread = min(w, h) * 0.62f
-        colors.forEachIndexed { idx, color ->
-            val t = if (colors.size == 1) 0.5f else idx.toFloat() / (colors.size - 1)
-            val cx = w * (0.12f + 0.76f * t)
-            val topGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = RadialGradient(
-                    cx, -spread * 0.08f, spread * 0.98f,
-                    ColorUtils.setAlphaComponent(color, 0x3D),
-                    Color.TRANSPARENT,
-                    Shader.TileMode.CLAMP,
+        // Subtle atmospheric streamer edge washes (dimmed for muted channels)
+        if (glow > 0.02f) {
+            val spread = min(w, h) * 0.65f
+            colors.forEachIndexed { idx, color ->
+                val isMuted = mutedFlags.getOrNull(idx) == true
+                val muteScale = if (isMuted) 0.25f else 1f
+                val topAlpha = (0x36 * glow * muteScale).roundToInt().coerceIn(0, 220)
+                val botAlpha = (0x24 * glow * muteScale).roundToInt().coerceIn(0, 200)
+                val t = if (colors.size == 1) 0.5f else idx.toFloat() / (colors.size - 1)
+                val cx = w * (0.14f + 0.72f * t)
+                canvas.drawRect(
+                    rect,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = RadialGradient(
+                            cx, -spread * 0.08f, spread * 0.96f,
+                            ColorUtils.setAlphaComponent(color, topAlpha),
+                            Color.TRANSPARENT,
+                            Shader.TileMode.CLAMP,
+                        )
+                    },
+                )
+                canvas.drawRect(
+                    rect,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = RadialGradient(
+                            cx, h + spread * 0.16f, spread * 0.85f,
+                            ColorUtils.setAlphaComponent(color, botAlpha),
+                            Color.TRANSPARENT,
+                            Shader.TileMode.CLAMP,
+                        )
+                    },
                 )
             }
-            canvas.drawRect(rect, topGlow)
-
-            val bottomGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = RadialGradient(
-                    cx, h + spread * 0.16f, spread * 0.85f,
-                    ColorUtils.setAlphaComponent(color, 0x2B),
-                    Color.TRANSPARENT,
-                    Shader.TileMode.CLAMP,
-                )
-            }
-            canvas.drawRect(rect, bottomGlow)
         }
 
-        val leftEdgeGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, 0f, w * 0.18f, 0f,
-                ColorUtils.setAlphaComponent(colors.first(), 0x38),
-                Color.TRANSPARENT,
-                Shader.TileMode.CLAMP,
+        // True raw 1px micro-glitter dust
+        if (glitterScale > 0.01f) {
+            drawMicroGlitterDust(
+                bitmap = bitmap,
+                w = w,
+                h = h,
+                palette = colors,
+                seed = seed,
+                isCompact = isCompact,
+                glitterScale = glitterScale,
             )
         }
-        canvas.drawRect(rect, leftEdgeGlow)
 
-        val rightEdgeGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                w.toFloat(), 0f, w * 0.82f, 0f,
-                ColorUtils.setAlphaComponent(colors.last(), 0x38),
-                Color.TRANSPARENT,
-                Shader.TileMode.CLAMP,
-            )
+        // Outer rim gradient weighted by live vs muted status
+        val rimColors = colors.mapIndexed { idx, c ->
+            val muted = mutedFlags.getOrNull(idx) == true
+            if (muted) ColorUtils.setAlphaComponent(c, 0x48) else ColorUtils.setAlphaComponent(c, 0xD8)
         }
-        canvas.drawRect(rect, rightEdgeGlow)
-
-        // Crisp hairline outer aurora rim (drawn inside the clip before glitter overlay? After glitter!)
-        drawMicroGlitterDust(
-            bitmap = bitmap,
-            w = w,
-            h = h,
-            palette = colors,
-            seed = seed,
-            isCompact = isCompact,
-        )
-
+        val safeRim = if (rimColors.size == 1) {
+            intArrayOf(rimColors[0], rimColors[0])
+        } else {
+            rimColors.toIntArray()
+        }
         val perimeterGradient = LinearGradient(
-            0f, 0f, w.toFloat(), h * 0.2f,
-            colors.toIntArray(),
+            0f, 0f, w.toFloat(), h * 0.18f,
+            safeRim,
             null,
             Shader.TileMode.CLAMP,
         )
-        val softStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 4.5f * density
-            shader = perimeterGradient
-            alpha = 72
+        if (glow > 0.05f) {
+            val softAlpha = (70 * glow).roundToInt().coerceIn(0, 140)
+            canvas.drawRoundRect(
+                RectF(1.2f * density, 1.2f * density, w - 1.2f * density, h - 1.2f * density),
+                corner - 1f * density,
+                corner - 1f * density,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = 3.8f * density
+                    shader = perimeterGradient
+                    alpha = softAlpha
+                },
+            )
         }
-        val innerRect = RectF(1.2f * density, 1.2f * density, w - 1.2f * density, h - 1.2f * density)
-        canvas.drawRoundRect(innerRect, corner - 1f * density, corner - 1f * density, softStroke)
-
-        val crispStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1.6f * density
-            shader = perimeterGradient
-            alpha = 235
-        }
-        val crispRect = RectF(0.9f * density, 0.9f * density, w - 0.9f * density, h - 0.9f * density)
-        canvas.drawRoundRect(crispRect, corner - 0.8f * density, corner - 0.8f * density, crispStroke)
+        canvas.drawRoundRect(
+            RectF(0.75f * density, 0.75f * density, w - 0.75f * density, h - 0.75f * density),
+            corner - 0.7f * density,
+            corner - 0.7f * density,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 1.4f * density
+                shader = perimeterGradient
+                alpha = 230
+            },
+        )
 
         canvas.restore()
         return bitmap
@@ -151,39 +167,196 @@ internal object AuroraNotificationArt {
         heightPx: Int,
         density: Float,
         accentColors: List<Int>,
+        mutedFlags: List<Boolean> = emptyList(),
+        glowStrength: Float = 0.75f,
+        glitterScale: Float = 1.2f,
     ): Bitmap {
         return renderExpandedBackground(
             widthPx = widthPx.coerceAtLeast(180),
             heightPx = heightPx.coerceAtLeast(48),
             density = density,
             accentColors = accentColors,
+            mutedFlags = mutedFlags,
+            glowStrength = glowStrength,
+            glitterScale = glitterScale,
             seed = 20261299L,
         )
     }
 
     /**
-     * Renders a razor-sharp 1-pixel-tall horizontal fill strip stretched vertically across
-     * the native XML 0dp rectangular track — zero rounded caps, zero pointy ends at any %.
+     * Renders a glowing tinted 3D interior backdrop for each stream card:
+     * radial bloom behind the avatar fading into smoked dark glass, top specular sheen,
+     * and crisp tinted bevel border.
+     */
+    fun renderPodGlowCard(
+        widthPx: Int = 72,
+        heightPx: Int = 96,
+        accentColor: Int,
+        isMuted: Boolean,
+        glowStrength: Float = 0.75f,
+    ): Bitmap {
+        val w = widthPx.coerceIn(48, 96)
+        val h = heightPx.coerceIn(64, 128)
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
+        val corner = 8f
+        val glow = glowStrength.coerceIn(0f, 1.5f)
+        val clipPath = Path().apply { addRoundRect(rect, corner, corner, Path.Direction.CW) }
+
+        canvas.save()
+        canvas.clipPath(clipPath)
+
+        // Smoked dark card base
+        canvas.drawRect(
+            rect,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, h.toFloat(),
+                    intArrayOf(
+                        if (isMuted) Color.parseColor("#E61A1C24") else Color.parseColor("#EB181D29"),
+                        if (isMuted) Color.parseColor("#F0101218") else Color.parseColor("#F20F121B"),
+                    ),
+                    null,
+                    Shader.TileMode.CLAMP,
+                )
+            },
+        )
+
+        // Real radial tinted glow behind the avatar
+        if (!isMuted && glow > 0.02f) {
+            val topBloom = (0x5C * glow).roundToInt().coerceIn(0, 175)
+            val midBloom = (0x24 * glow).roundToInt().coerceIn(0, 110)
+            canvas.drawRect(
+                rect,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        w * 0.5f, h * 0.28f, w * 0.92f,
+                        intArrayOf(
+                            ColorUtils.setAlphaComponent(accentColor, topBloom),
+                            ColorUtils.setAlphaComponent(accentColor, midBloom),
+                            Color.TRANSPARENT,
+                        ),
+                        floatArrayOf(0f, 0.55f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                },
+            )
+        }
+
+        // Subtle 3D glass top specular lip
+        canvas.drawRect(
+            RectF(0f, 0f, w.toFloat(), h * 0.16f),
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, h * 0.16f,
+                    Color.argb(if (isMuted) 18 else 36, 255, 255, 255),
+                    Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP,
+                )
+            },
+        )
+
+        // Vertical gradient border (strong top edge -> softer bottom)
+        val borderTop = if (isMuted) {
+            ColorUtils.setAlphaComponent(accentColor, 0x45)
+        } else {
+            ColorUtils.setAlphaComponent(ColorUtils.blendARGB(accentColor, Color.WHITE, 0.12f), 0xD8)
+        }
+        val borderBot = if (isMuted) {
+            Color.argb(26, 255, 255, 255)
+        } else {
+            ColorUtils.setAlphaComponent(accentColor, 0x48)
+        }
+        canvas.drawRoundRect(
+            RectF(0.75f, 0.75f, w - 0.75f, h - 0.75f),
+            corner - 0.5f,
+            corner - 0.5f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 1.4f
+                shader = LinearGradient(0f, 0f, 0f, h.toFloat(), borderTop, borderBot, Shader.TileMode.CLAMP)
+            },
+        )
+
+        canvas.restore()
+        return bitmap
+    }
+
+    /**
+     * Renders a sleek horizontal volume meter fill strip with a soft streamer gradient
+     * and crisp bright edge cap where the volume stops.
      */
     fun renderSharpVolumeFill(
-        widthPx: Int = 200,
+        widthPx: Int = 160,
         percent: Int,
         accentColor: Int,
         isMuted: Boolean,
     ): Bitmap {
-        val w = widthPx.coerceIn(100, 240)
+        val w = widthPx.coerceIn(80, 220)
         val bitmap = Bitmap.createBitmap(w, 1, Bitmap.Config.ARGB_8888)
         val clamped = percent.coerceIn(0, 100)
         if (isMuted || clamped == 0) {
             return bitmap
         }
         val fillPx = ((w * clamped) / 100f).roundToInt().coerceIn(4, w)
-        val startColor = ColorUtils.blendARGB(accentColor, Color.BLACK, 0.16f)
-        val endColor = ColorUtils.blendARGB(accentColor, Color.WHITE, 0.22f)
+        val startColor = ColorUtils.blendARGB(accentColor, Color.BLACK, 0.34f)
+        val endColor = ColorUtils.blendARGB(accentColor, Color.WHITE, 0.12f)
         val denom = (fillPx - 1).coerceAtLeast(1).toFloat()
         for (x in 0 until fillPx) {
             val c = ColorUtils.blendARGB(startColor, endColor, x / denom)
             bitmap.setPixel(x, 0, c)
+        }
+        // Bright crisp tip marker at the leading edge
+        val tipWidth = if (fillPx >= 10) 3 else 2
+        val tipColor = ColorUtils.blendARGB(accentColor, Color.WHITE, 0.72f)
+        for (x in (fillPx - tipWidth).coerceAtLeast(0) until fillPx) {
+            bitmap.setPixel(x, 0, tipColor)
+        }
+        return bitmap
+    }
+
+    /**
+     * Renders the bottom master bar using a smoky, slightly dimmed gradient of ONLY
+     * active (unmuted) streamers' colors so muted streams fade cleanly out of the bar.
+     */
+    fun renderSmokyMasterFill(
+        widthPx: Int = 220,
+        percent: Int,
+        activeColors: List<Int>,
+        isMuted: Boolean,
+    ): Bitmap {
+        val w = widthPx.coerceIn(120, 260)
+        val bitmap = Bitmap.createBitmap(w, 1, Bitmap.Config.ARGB_8888)
+        val clamped = percent.coerceIn(0, 100)
+        if (isMuted || clamped == 0) {
+            return bitmap
+        }
+        val fillPx = ((w * clamped) / 100f).roundToInt().coerceIn(4, w)
+        val palette = if (activeColors.isEmpty()) {
+            listOf(Color.parseColor("#8A94A8"), Color.parseColor("#636D82"))
+        } else if (activeColors.size == 1) {
+            val c = ColorUtils.blendARGB(activeColors[0], Color.parseColor("#181C26"), 0.25f)
+            listOf(c, ColorUtils.blendARGB(activeColors[0], Color.WHITE, 0.12f))
+        } else {
+            activeColors.map { c ->
+                // Smoky luxury tone — avoid cheap oversaturated rainbow
+                ColorUtils.blendARGB(c, Color.parseColor("#161923"), 0.24f)
+            }
+        }
+        val segs = (palette.size - 1).coerceAtLeast(1)
+        val denom = (fillPx - 1).coerceAtLeast(1).toFloat()
+        for (x in 0 until fillPx) {
+            val t = (x / denom).coerceIn(0f, 1f)
+            val scaled = t * segs
+            val idx = scaled.toInt().coerceIn(0, segs - 1)
+            val localT = (scaled - idx).coerceIn(0f, 1f)
+            bitmap.setPixel(x, 0, ColorUtils.blendARGB(palette[idx], palette[idx + 1], localT))
+        }
+        val tipWidth = if (fillPx >= 12) 3 else 2
+        val tipColor = ColorUtils.blendARGB(palette.last(), Color.WHITE, 0.72f)
+        for (x in (fillPx - tipWidth).coerceAtLeast(0) until fillPx) {
+            bitmap.setPixel(x, 0, tipColor)
         }
         return bitmap
     }
@@ -194,28 +367,36 @@ internal object AuroraNotificationArt {
         initialChar: String,
         sizePx: Int,
         density: Float,
+        isMuted: Boolean = false,
+        showMuteBadge: Boolean = false,
+        glowStrength: Float = 0.75f,
     ): Bitmap {
         val s = sizePx.coerceAtLeast(24)
         val bitmap = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val cx = s / 2f
         val cy = s / 2f
-        val avatarRadius = s * 0.36f
+        val avatarRadius = s * 0.37f
+        val glow = glowStrength.coerceIn(0f, 1.5f)
 
-        // Subtle spotlight halo around the avatar (no thick boxy ring)
-        val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = RadialGradient(
-                cx, cy, s * 0.50f,
-                intArrayOf(
-                    ColorUtils.setAlphaComponent(accentColor, 0x80),
-                    ColorUtils.setAlphaComponent(accentColor, 0x26),
-                    Color.TRANSPARENT,
-                ),
-                floatArrayOf(0.50f, 0.78f, 1f),
-                Shader.TileMode.CLAMP,
-            )
+        // Spotlight glow halo (quiet/off when muted)
+        if (!isMuted && glow > 0.02f) {
+            val outerA = (0x88 * glow).roundToInt().coerceIn(0, 195)
+            val midA = (0x2A * glow).roundToInt().coerceIn(0, 120)
+            val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    cx, cy, s * 0.50f,
+                    intArrayOf(
+                        ColorUtils.setAlphaComponent(accentColor, outerA),
+                        ColorUtils.setAlphaComponent(accentColor, midA),
+                        Color.TRANSPARENT,
+                    ),
+                    floatArrayOf(0.50f, 0.78f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            canvas.drawCircle(cx, cy, s * 0.50f, halo)
         }
-        canvas.drawCircle(cx, cy, s * 0.50f, halo)
 
         val clip = Path().apply { addCircle(cx, cy, avatarRadius, Path.Direction.CW) }
         canvas.save()
@@ -235,15 +416,16 @@ internal object AuroraNotificationArt {
             }
             val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                 this.shader = shader
+                alpha = if (isMuted) 128 else 255
             }
             canvas.drawCircle(cx, cy, avatarRadius, imgPaint)
         } else {
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = ColorUtils.blendARGB(accentColor, Color.BLACK, 0.42f)
+                color = ColorUtils.blendARGB(accentColor, Color.BLACK, if (isMuted) 0.65f else 0.42f)
             }
             canvas.drawCircle(cx, cy, avatarRadius, bgPaint)
             val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
+                color = if (isMuted) Color.argb(145, 255, 255, 255) else Color.WHITE
                 textSize = avatarRadius * 1.05f
                 typeface = android.graphics.Typeface.DEFAULT_BOLD
                 textAlign = Paint.Align.CENTER
@@ -256,14 +438,52 @@ internal object AuroraNotificationArt {
                 textPaint,
             )
         }
+        if (isMuted) {
+            canvas.drawCircle(cx, cy, avatarRadius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(90, 12, 14, 20)
+            })
+        }
         canvas.restore()
 
-        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1.6f * density
-            color = ColorUtils.blendARGB(accentColor, Color.WHITE, 0.18f)
+        val ringColor = if (isMuted) {
+            ColorUtils.setAlphaComponent(accentColor, 0x55)
+        } else {
+            ColorUtils.blendARGB(accentColor, Color.WHITE, 0.22f)
         }
-        canvas.drawCircle(cx, cy, avatarRadius, ringPaint)
+        canvas.drawCircle(
+            cx,
+            cy,
+            avatarRadius,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 1.65f * density
+                color = ringColor
+            },
+        )
+
+        // Subtle rose mute badge on bottom-right corner when muted
+        if (isMuted && showMuteBadge) {
+            val br = (s * 0.16f).coerceAtLeast(5.5f)
+            val bx = cx + avatarRadius * 0.72f
+            val by = cy + avatarRadius * 0.72f
+            canvas.drawCircle(bx, by, br, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#FF28121A")
+            })
+            canvas.drawCircle(bx, by, br, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 1.2f * density
+                color = Color.parseColor("#CCFF6B84")
+            })
+            val slash = br * 0.48f
+            canvas.drawLine(
+                bx - slash, by - slash, bx + slash, by + slash,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#FFFFA3B5")
+                    strokeWidth = 1.35f * density
+                    strokeCap = Paint.Cap.ROUND
+                },
+            )
+        }
         return bitmap
     }
 
@@ -295,11 +515,9 @@ internal object AuroraNotificationArt {
     }
 
     /**
-     * Paints dense, strictly 1-pixel micro-glitter specks directly into the pixel buffer
-     * (like fine glitter-coated dark fabric catching light). Respects existing rounded-corner
-     * alpha so specks stay strictly inside the card silhouette.
-     *
-     * No circles, no stars, no 4-point cross glints, no glow halos.
+     * Paints dense, strictly 1-pixel micro-glitter specks directly into the pixel buffer.
+     * Higher pinpoint contrast gives a crisp fine-glitter sparkle without any big dots,
+     * stars, 4-point cross glints, or halos.
      */
     private fun drawMicroGlitterDust(
         bitmap: Bitmap,
@@ -308,30 +526,32 @@ internal object AuroraNotificationArt {
         palette: List<Int>,
         seed: Long,
         isCompact: Boolean,
+        glitterScale: Float,
     ) {
         val rng = Random(seed)
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        val speckCount = if (isCompact) 1400 else 5600
+        val baseCount = if (isCompact) 1450 else 5600
+        val speckCount = (baseCount * glitterScale.coerceIn(0f, 2.5f)).roundToInt()
         for (i in 0 until speckCount) {
             val x = rng.nextInt(w)
             val y = rng.nextInt(h)
             val idx = y * w + x
             val dst = pixels[idx]
             val dstA = Color.alpha(dst)
-            if (dstA < 220) continue // Stay strictly inside the clipped rounded card edge
+            if (dstA < 220) continue
 
             val roll = rng.nextFloat()
             val strength = when {
-                roll < 0.62f -> 0.06f + rng.nextFloat() * 0.14f // ultra-subtle dust texture
-                roll < 0.92f -> 0.20f + rng.nextFloat() * 0.22f // soft fabric sparkle
-                else -> 0.45f + rng.nextFloat() * 0.42f         // rare tiny light-catching pinpoint
+                roll < 0.56f -> 0.08f + rng.nextFloat() * 0.14f // fine dust grain
+                roll < 0.87f -> 0.24f + rng.nextFloat() * 0.26f // soft shimmer speck
+                else -> 0.56f + rng.nextFloat() * 0.40f         // crisp bright 1px pinpoint sparkle
             }
-            val glintColor = if (rng.nextFloat() < 0.62f) {
+            val glintColor = if (rng.nextFloat() < 0.68f) {
                 Color.WHITE
             } else {
-                ColorUtils.blendARGB(palette[rng.nextInt(palette.size)], Color.WHITE, 0.72f)
+                ColorUtils.blendARGB(palette[rng.nextInt(palette.size)], Color.WHITE, 0.78f)
             }
             val blended = ColorUtils.blendARGB(dst, glintColor, strength)
             pixels[idx] = ColorUtils.setAlphaComponent(blended, dstA)
@@ -342,18 +562,18 @@ internal object AuroraNotificationArt {
     private fun normalizeColors(input: List<Int>): List<Int> {
         if (input.isEmpty()) {
             return listOf(
-                Color.parseColor("#F59E0B"),
-                Color.parseColor("#00E5FF"),
-                Color.parseColor("#FF2E93"),
-                Color.parseColor("#A855F7"),
+                Color.parseColor("#4CE08A"),
+                Color.parseColor("#E85BE6"),
+                Color.parseColor("#4AA8FF"),
+                Color.parseColor("#E5CF58"),
             )
         }
         return if (input.size == 1) {
             val c = input[0]
             listOf(
                 c,
-                ColorUtils.blendARGB(c, Color.parseColor("#00E5FF"), 0.38f),
-                ColorUtils.blendARGB(c, Color.WHITE, 0.16f),
+                ColorUtils.blendARGB(c, Color.parseColor("#4AA8FF"), 0.38f),
+                ColorUtils.blendARGB(c, Color.WHITE, 0.18f),
             )
         } else {
             input

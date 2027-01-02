@@ -59,6 +59,7 @@ class PlayerSettingsFragment : MaterialPreferenceFragment() {
         }
         setPreferencesFromResource(R.xml.playback_preferences, rootKey)
         configureLivePlaybackPreferences()
+        configureAuroraNotificationPreferences()
         findPreference<Preference>("live_caption_page")?.setOnPreferenceClickListener {
             findNavController().navigate(R.id.liveCaptionsFragment)
             true
@@ -530,6 +531,59 @@ class PlayerSettingsFragment : MaterialPreferenceFragment() {
             .setPositiveButton(R.string.yes) { _, _ -> moonshineModelManager.removeDownloadedModel() }
             .setNegativeButton(R.string.no, null)
             .show()
+    }
+
+    private fun configureAuroraNotificationPreferences() {
+        val numericKeys = mapOf(
+            C.AURORA_BAR_HEIGHT_DP to (InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL),
+            C.AURORA_STREAM_BTN_HEIGHT_DP to (InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL),
+            C.AURORA_MASTER_BTN_HEIGHT_DP to (InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL),
+            C.AURORA_MASTER_BTN_WIDTH_DP to (InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL),
+            C.AURORA_AVATAR_SIZE_DP to (InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL),
+            C.AURORA_GLOW_PERCENT to InputType.TYPE_CLASS_NUMBER,
+            C.AURORA_GLITTER_PERCENT to InputType.TYPE_CLASS_NUMBER,
+            C.AURORA_MASTER_STEP_PCT to InputType.TYPE_CLASS_NUMBER,
+        )
+        numericKeys.forEach { (key, type) ->
+            findPreference<EditTextPreference>(key)?.apply {
+                setOnBindEditTextListener { edit ->
+                    edit.inputType = type
+                    edit.setSelection(edit.text?.length ?: 0)
+                }
+                setOnPreferenceChangeListener { _, _ ->
+                    view?.post {
+                        com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewBackgroundControlBridge.notifyChanged()
+                    }
+                    true
+                }
+            }
+        }
+        findPreference<SwitchPreferenceCompat>(C.MULTIVIEW_OPEN_IN_FLOATING)?.setOnPreferenceChangeListener { _, _ ->
+            view?.post {
+                com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewBackgroundControlBridge.notifyChanged()
+            }
+            true
+        }
+        findPreference<Preference>("aurora_reset_stock")?.setOnPreferenceClickListener {
+            val ctx = requireContext()
+            com.github.andreyasadchy.xtra.ui.multiview.playback.AuroraNotificationPrefs.resetToStock(ctx)
+            val defaults = mapOf(
+                C.AURORA_BAR_HEIGHT_DP to "5.0",
+                C.AURORA_STREAM_BTN_HEIGHT_DP to "34.0",
+                C.AURORA_MASTER_BTN_HEIGHT_DP to "30.0",
+                C.AURORA_MASTER_BTN_WIDTH_DP to "44.0",
+                C.AURORA_AVATAR_SIZE_DP to "40.0",
+                C.AURORA_GLOW_PERCENT to "75",
+                C.AURORA_GLITTER_PERCENT to "120",
+                C.AURORA_MASTER_STEP_PCT to "10",
+            )
+            defaults.forEach { (key, value) ->
+                findPreference<EditTextPreference>(key)?.text = value
+            }
+            com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewBackgroundControlBridge.notifyChanged()
+            Toast.makeText(ctx, R.string.aurora_reset_stock_done, Toast.LENGTH_SHORT).show()
+            true
+        }
     }
 
     private fun downloadPercent(downloadedBytes: Long, totalBytes: Long): Int =

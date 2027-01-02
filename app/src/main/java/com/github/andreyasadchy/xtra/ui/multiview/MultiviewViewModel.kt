@@ -859,7 +859,8 @@ class MultiviewViewModel(
             },
             onAdjustVolume = { identity, deltaPct ->
                 val curPct = (audioVolume(identity) * 100f).roundToInt()
-                val nextPct = (curPct + deltaPct).coerceIn(0, 100)
+                val nextPct = com.github.andreyasadchy.xtra.ui.multiview.playback.AuroraNotificationPrefs
+                    .stepStreamVolumeFine(curPct, deltaPct)
                 setAudioVolume(identity, nextPct / 100f)
             },
             onToggleMute = { identity ->

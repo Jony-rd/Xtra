@@ -18,19 +18,19 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import coil3.BitmapImage
-import coil3.asDrawable
 import coil3.imageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import com.github.andreyasadchy.xtra.R
-import com.github.andreyasadchy.xtra.ui.main.MainActivity
+import com.github.andreyasadchy.xtra.ui.multiview.MultiviewFloatingLauncher
 import com.github.andreyasadchy.xtra.ui.multiview.ui.StreamerPaletteCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -147,7 +147,7 @@ internal object MultiviewBackgroundControlBridge {
     }
 }
 
-/** Keeps the multiview process alive while rendering the interactive Aurora Console notification. */
+/** Keeps the multiview process alive while rendering the Studio Dual-Key Aurora notification. */
 class MultiviewBackgroundPlaybackService : Service() {
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private var wifiWakeLock: WifiManager.WifiLock? = null
@@ -155,9 +155,6 @@ class MultiviewBackgroundPlaybackService : Service() {
     private val avatarCache = ConcurrentHashMap<String, Bitmap>()
     private val failedAvatarUrls = ConcurrentHashMap.newKeySet<String>()
     private var assetFetchJob: Job? = null
-    private var appIconBitmap: Bitmap? = null
-    private var speakerOnBitmap: Bitmap? = null
-    private var speakerOffBitmap: Bitmap? = null
     private var isStopping = false
 
     override fun onCreate() {
@@ -165,19 +162,6 @@ class MultiviewBackgroundPlaybackService : Service() {
         acquireBackgroundLocks()
         ensureNotificationChannel(this)
         MultiviewBackgroundControlBridge.registerService(this)
-        appIconBitmap = AuroraNotificationArt.renderAppIconRounded(this, sizePx = 36)
-        speakerOnBitmap = AuroraNotificationArt.renderTintedIcon(
-            this,
-            R.drawable.baseline_volume_up_black_24,
-            Color.WHITE,
-            sizePx = 24,
-        )
-        speakerOffBitmap = AuroraNotificationArt.renderTintedIcon(
-            this,
-            R.drawable.baseline_volume_off_black_24,
-            Color.parseColor("#FFFFB3C1"),
-            sizePx = 24,
-        )
 
         val initialNotification = buildNotification(MultiviewBackgroundControlBridge.snapshot())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -215,7 +199,7 @@ class MultiviewBackgroundPlaybackService : Service() {
                 scheduleRender()
             }
             ACTION_NOOP -> {
-                // Intentionally swallows stray/double taps around controls so Multiview does not open.
+                // Swallow stray/double taps around controls so Multiview does not open.
             }
             ACTION_TOGGLE_MUTE -> {
                 val identity = intent.getStringExtra(EXTRA_IDENTITY)
@@ -271,41 +255,35 @@ class MultiviewBackgroundPlaybackService : Service() {
     }
 
     private fun fetchMissingAssetsAndRefresh(streams: List<MultiviewBackgroundControlBridge.StreamItem>) {
-        val missing = streams.filter { item ->
-            val url = item.avatarUrl?.trim().orEmpty()
-            url.isNotEmpty() && (
-                (!avatarCache.containsKey(url) && !failedAvatarUrls.contains(url)) ||
-                    StreamerPaletteCache.getCached(url) == null
-                )
-        }
-        if (missing.isEmpty()) return
+        if (streams.isEmpty() || isStopping) return
+        val pendingUrls = streams
+            .mapNotNull { it.avatarUrl?.trim()?.takeIf { url -> url.isNotEmpty() } }
+            .distinct()
+            .filter { url ->
+                !failedAvatarUrls.contains(url) &&
+                    (!avatarCache.containsKey(url) || StreamerPaletteCache.getCached(url) == null)
+            }
+        if (pendingUrls.isEmpty()) return
+
         assetFetchJob?.cancel()
         assetFetchJob = serviceScope.launch {
-            var updated = false
-            for (item in missing) {
-                val url = item.avatarUrl?.trim().orEmpty()
-                if (url.isEmpty()) continue
-                if (StreamerPaletteCache.getCached(url) == null) {
-                    runCatching {
-                        StreamerPaletteCache.loadOrExtract(
-                            context = applicationContext,
-                            url = url,
-                            seedKey = item.identity,
-                        )
+            var changed = false
+            for (url in pendingUrls) {
+                if (isStopping) return@launch
+                val bmp = withContext(Dispatchers.IO) { loadAvatarBitmap(url) }
+                if (bmp != null) {
+                    avatarCache[url] = bmp
+                    if (StreamerPaletteCache.getCached(url) == null) {
+                        withContext(Dispatchers.Default) {
+                            StreamerPaletteCache.computeAndCache(url, bmp)
+                        }
                     }
-                    updated = true
-                }
-                if (!avatarCache.containsKey(url) && !failedAvatarUrls.contains(url)) {
-                    val bmp = withContext(Dispatchers.IO) { loadAvatarBitmap(url) }
-                    if (bmp != null) {
-                        avatarCache[url] = bmp
-                        updated = true
-                    } else {
-                        failedAvatarUrls.add(url)
-                    }
+                    changed = true
+                } else {
+                    failedAvatarUrls.add(url)
                 }
             }
-            if (updated && !isStopping) {
+            if (changed && !isStopping) {
                 val latest = MultiviewBackgroundControlBridge.snapshot().take(MAX_PODS)
                 val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 manager?.notify(NOTIFICATION_ID, buildNotification(latest))
@@ -341,6 +319,7 @@ class MultiviewBackgroundPlaybackService : Service() {
     }
 
     private fun buildNotification(rawStreams: List<MultiviewBackgroundControlBridge.StreamItem>): Notification {
+        val cfg = AuroraNotificationPrefs.read(this)
         val streams = rawStreams.take(MAX_PODS)
         val rawPalettes = streams.map { item ->
             val url = item.avatarUrl?.trim()?.takeIf { it.isNotEmpty() }
@@ -348,46 +327,45 @@ class MultiviewBackgroundPlaybackService : Service() {
         }
         val palettes = StreamerPaletteCache.ensureDistinctPalettes(rawPalettes)
         val accentColors = palettes.map { it.primary }
-        val allMuted = streams.isNotEmpty() && streams.all { (it.volume * 100f).roundToInt() <= 0 }
+        val mutedFlags = streams.map { (it.volume * 100f).roundToInt() <= 0 }
+        val allMuted = streams.isNotEmpty() && mutedFlags.all { it }
         val headerTitle = if (streams.isEmpty()) {
             getString(R.string.multiview_background_playback)
         } else {
-            "Multiview \u2022 ${streams.size} Live"
+            "Multiview"
         }
 
         val collapsedViews = RemoteViews(packageName, R.layout.notification_multiview_aurora_collapsed)
         val expandedViews = RemoteViews(packageName, R.layout.notification_multiview_aurora_expanded)
 
-        // Native XML handles all card/bar borders & buttons, freeing Binder budget for high-res
-        // micro-glitter backgrounds (~790 KB total across both RemoteViews, safe under 1 MB cap).
+        // Sized carefully (~695 KB total across both RemoteViews) to stay safely below the 1 MB Binder cap.
         collapsedViews.setImageViewBitmap(
             R.id.auroraCompactBg,
             AuroraNotificationArt.renderCompactBackground(
-                widthPx = 440,
-                heightPx = 64,
+                widthPx = 420,
+                heightPx = 56,
                 density = 1.0f,
                 accentColors = accentColors,
+                mutedFlags = mutedFlags,
+                glowStrength = cfg.glowStrength,
+                glitterScale = cfg.glitterScale,
             ),
         )
         expandedViews.setImageViewBitmap(
             R.id.auroraExpandedBg,
             AuroraNotificationArt.renderExpandedBackground(
-                widthPx = 540,
-                heightPx = 294,
-                density = 1.25f,
+                widthPx = 460,
+                heightPx = 238,
+                density = 1.2f,
                 accentColors = accentColors,
+                mutedFlags = mutedFlags,
+                glowStrength = cfg.glowStrength,
+                glitterScale = cfg.glitterScale,
             ),
         )
 
-        appIconBitmap?.let { icon ->
-            collapsedViews.setImageViewBitmap(R.id.auroraCompactAppIcon, icon)
-            expandedViews.setImageViewBitmap(R.id.auroraAppIcon, icon)
-        }
-        collapsedViews.setTextViewText(R.id.auroraCompactTitle, headerTitle)
-        expandedViews.setTextViewText(R.id.auroraTitle, headerTitle)
-
         val muteAllLabel = if (allMuted) "Unmute" else "Mute All"
-        val muteAllBg = if (allMuted) R.drawable.bg_aurora_btn_muted else R.drawable.bg_aurora_btn_header
+        val muteAllBg = if (allMuted) R.drawable.bg_aurora_key_muted else R.drawable.bg_aurora_key
         val muteAllIntent = serviceActionPendingIntent(ACTION_MUTE_ALL, REQUEST_CODE_MUTE_ALL)
         val stopIntent = serviceActionPendingIntent(ACTION_STOP, REQUEST_CODE_STOP)
 
@@ -401,11 +379,15 @@ class MultiviewBackgroundPlaybackService : Service() {
         expandedViews.setOnClickPendingIntent(R.id.auroraMuteAllBtn, muteAllIntent)
         expandedViews.setOnClickPendingIntent(R.id.auroraStopBtn, stopIntent)
 
+        val activeGradientColors = mutableListOf<Int>()
+
         for (i in 0 until MAX_PODS) {
             val ids = POD_IDS[i]
             val compactAvatarId = COMPACT_AVATAR_IDS[i]
+            val dotId = DOT_IDS[i]
             if (i >= streams.size) {
                 expandedViews.setViewVisibility(ids.pod, View.GONE)
+                expandedViews.setViewVisibility(dotId, View.GONE)
                 collapsedViews.setViewVisibility(compactAvatarId, View.GONE)
                 continue
             }
@@ -414,10 +396,20 @@ class MultiviewBackgroundPlaybackService : Service() {
             val accent = palettes[i].primary
             val pct = (item.volume * 100f).roundToInt().coerceIn(0, 100)
             val isMuted = pct <= 0
+            if (!isMuted) activeGradientColors.add(accent)
+
             val avatarUrl = item.avatarUrl?.trim()?.takeIf { it.isNotEmpty() }
             val rawAvatar = avatarUrl?.let { avatarCache[it] }
             val initial = item.displayName.ifBlank { "?" }
+            val baseReq = REQUEST_CODE_POD_BASE + i * 3
 
+            val muteIntent = serviceActionPendingIntent(
+                action = ACTION_TOGGLE_MUTE,
+                requestCode = baseReq + 2,
+                identity = item.identity,
+            )
+
+            // Collapsed avatar (tap avatar = mute/unmute)
             collapsedViews.setViewVisibility(compactAvatarId, View.VISIBLE)
             collapsedViews.setImageViewBitmap(
                 compactAvatarId,
@@ -425,54 +417,84 @@ class MultiviewBackgroundPlaybackService : Service() {
                     avatar = rawAvatar,
                     accentColor = accent,
                     initialChar = initial,
-                    sizePx = 30,
-                    density = 0.72f,
+                    sizePx = 40,
+                    density = 0.85f,
+                    isMuted = isMuted,
+                    showMuteBadge = true,
+                    glowStrength = cfg.glowStrength,
+                ),
+            )
+            collapsedViews.setOnClickPendingIntent(compactAvatarId, muteIntent)
+
+            // Expanded LED channel dot (solid glowing when live, hollow dim ring when muted)
+            expandedViews.setViewVisibility(dotId, View.VISIBLE)
+            expandedViews.setImageViewResource(
+                dotId,
+                if (isMuted) R.drawable.ic_aurora_dot_off else R.drawable.ic_aurora_dot_on,
+            )
+            expandedViews.setInt(
+                dotId,
+                "setColorFilter",
+                if (isMuted) ColorUtils.setAlphaComponent(accent, 0x6E) else accent,
+            )
+
+            // Glowing tinted 3D card interior
+            expandedViews.setViewVisibility(ids.pod, View.VISIBLE)
+            expandedViews.setImageViewBitmap(
+                ids.podBg,
+                AuroraNotificationArt.renderPodGlowCard(
+                    widthPx = 64,
+                    heightPx = 84,
+                    accentColor = accent,
+                    isMuted = isMuted,
+                    glowStrength = cfg.glowStrength,
                 ),
             )
 
-            expandedViews.setViewVisibility(ids.pod, View.VISIBLE)
-            // Native XML 1dp vector border tinted to this streamer's exact accent color
-            expandedViews.setInt(
-                ids.podBg,
-                "setColorFilter",
-                ColorUtils.setAlphaComponent(accent, 0xBF),
-            )
+            // Larger tappable avatar (tap avatar = mute/unmute)
             expandedViews.setImageViewBitmap(
                 ids.avatar,
                 AuroraNotificationArt.renderAvatarWithSpotlight(
                     avatar = rawAvatar,
                     accentColor = accent,
                     initialChar = initial,
-                    sizePx = 48,
+                    sizePx = 56,
                     density = 1.0f,
-                ),
-            )
-            expandedViews.setTextViewText(ids.name, item.displayName)
-            expandedViews.setImageViewBitmap(
-                ids.volPill,
-                AuroraNotificationArt.renderSharpVolumeFill(
-                    widthPx = 200,
-                    percent = pct,
-                    accentColor = accent,
                     isMuted = isMuted,
+                    showMuteBadge = true,
+                    glowStrength = cfg.glowStrength,
                 ),
             )
-            val volStroke = if (isMuted) {
-                Color.parseColor("#B8FF4D6D")
-            } else {
-                ColorUtils.setAlphaComponent(accent, 0xD9)
+            expandedViews.setOnClickPendingIntent(ids.avatar, muteIntent)
+
+            // Editable decimal dp sizes on Android 12+ (API 31+, HyperOS/Redmi Note 13 Pro+)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                expandedViews.setViewLayoutWidth(ids.avatar, cfg.avatarSizeDp, TypedValue.COMPLEX_UNIT_DIP)
+                expandedViews.setViewLayoutHeight(ids.avatar, cfg.avatarSizeDp, TypedValue.COMPLEX_UNIT_DIP)
+                expandedViews.setViewLayoutHeight(ids.volTrack, cfg.barHeightDp, TypedValue.COMPLEX_UNIT_DIP)
+                expandedViews.setViewLayoutHeight(ids.minus, cfg.streamBtnHeightDp, TypedValue.COMPLEX_UNIT_DIP)
+                expandedViews.setViewLayoutHeight(ids.plus, cfg.streamBtnHeightDp, TypedValue.COMPLEX_UNIT_DIP)
             }
-            expandedViews.setInt(ids.volBorder, "setColorFilter", volStroke)
+
+            expandedViews.setTextViewText(ids.name, item.displayName)
             expandedViews.setTextViewText(
                 ids.volText,
                 if (isMuted) "MUTE" else "$pct%",
             )
             expandedViews.setTextColor(
                 ids.volText,
-                if (isMuted) Color.parseColor("#FFE4E6") else Color.WHITE,
+                if (isMuted) Color.parseColor("#FFFDA4AF") else ColorUtils.blendARGB(accent, Color.WHITE, 0.28f),
+            )
+            expandedViews.setImageViewBitmap(
+                ids.volPill,
+                AuroraNotificationArt.renderSharpVolumeFill(
+                    widthPx = 160,
+                    percent = pct,
+                    accentColor = accent,
+                    isMuted = isMuted,
+                ),
             )
 
-            val baseReq = REQUEST_CODE_POD_BASE + i * 3
             expandedViews.setOnClickPendingIntent(
                 ids.minus,
                 serviceActionPendingIntent(
@@ -491,42 +513,30 @@ class MultiviewBackgroundPlaybackService : Service() {
                     deltaPct = VOLUME_STEP_PCT,
                 ),
             )
-            expandedViews.setOnClickPendingIntent(
-                ids.mute,
-                serviceActionPendingIntent(
-                    action = ACTION_TOGGLE_MUTE,
-                    requestCode = baseReq + 2,
-                    identity = item.identity,
-                ),
-            )
-            expandedViews.setInt(
-                ids.mute,
-                "setBackgroundResource",
-                if (isMuted) R.drawable.bg_aurora_btn_muted else R.drawable.bg_aurora_btn,
-            )
-            val speakerBmp = if (isMuted) speakerOffBitmap else speakerOnBitmap
-            if (speakerBmp != null) {
-                expandedViews.setImageViewBitmap(ids.muteIcon, speakerBmp)
-            }
         }
 
-        // Slim global volume bar (average of audible streams; MUTE if all 0%)
+        // Bottom master row (no "ALL" text bloat, bigger -/+ keys, smoky active-streamer gradient)
         val audiblePcts = streams.map { (it.volume * 100f).roundToInt().coerceIn(0, 100) }.filter { it > 0 }
         val masterPct = if (audiblePcts.isEmpty()) 0 else audiblePcts.average().roundToInt().coerceIn(0, 100)
         val masterMuted = streams.isNotEmpty() && audiblePcts.isEmpty()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            expandedViews.setViewLayoutWidth(R.id.auroraGlobalMinus, cfg.masterBtnWidthDp, TypedValue.COMPLEX_UNIT_DIP)
+            expandedViews.setViewLayoutHeight(R.id.auroraGlobalMinus, cfg.masterBtnHeightDp, TypedValue.COMPLEX_UNIT_DIP)
+            expandedViews.setViewLayoutWidth(R.id.auroraGlobalPlus, cfg.masterBtnWidthDp, TypedValue.COMPLEX_UNIT_DIP)
+            expandedViews.setViewLayoutHeight(R.id.auroraGlobalPlus, cfg.masterBtnHeightDp, TypedValue.COMPLEX_UNIT_DIP)
+            expandedViews.setViewLayoutHeight(R.id.auroraGlobalWell, cfg.masterBtnHeightDp, TypedValue.COMPLEX_UNIT_DIP)
+            expandedViews.setViewLayoutHeight(R.id.auroraGlobalVolTrack, cfg.barHeightDp, TypedValue.COMPLEX_UNIT_DIP)
+        }
+
         expandedViews.setImageViewBitmap(
             R.id.auroraGlobalVolFill,
-            AuroraNotificationArt.renderSharpVolumeFill(
-                widthPx = 200,
+            AuroraNotificationArt.renderSmokyMasterFill(
+                widthPx = 220,
                 percent = masterPct,
-                accentColor = Color.parseColor("#60A5FA"),
+                activeColors = activeGradientColors,
                 isMuted = masterMuted,
             ),
-        )
-        expandedViews.setInt(
-            R.id.auroraGlobalVolBorder,
-            "setColorFilter",
-            if (masterMuted) Color.parseColor("#B8FF4D6D") else Color.parseColor("#B893C5FD"),
         )
         expandedViews.setTextViewText(
             R.id.auroraGlobalVolText,
@@ -534,14 +544,14 @@ class MultiviewBackgroundPlaybackService : Service() {
         )
         expandedViews.setTextColor(
             R.id.auroraGlobalVolText,
-            if (masterMuted) Color.parseColor("#FFE4E6") else Color.WHITE,
+            if (masterMuted) Color.parseColor("#FFFDA4AF") else Color.WHITE,
         )
         expandedViews.setOnClickPendingIntent(
             R.id.auroraGlobalMinus,
             serviceActionPendingIntent(
                 action = ACTION_STEP_ALL_VOLUME,
                 requestCode = REQUEST_CODE_MASTER_MINUS,
-                deltaPct = -VOLUME_STEP_PCT,
+                deltaPct = -cfg.masterStepPct,
             ),
         )
         expandedViews.setOnClickPendingIntent(
@@ -549,22 +559,18 @@ class MultiviewBackgroundPlaybackService : Service() {
             serviceActionPendingIntent(
                 action = ACTION_STEP_ALL_VOLUME,
                 requestCode = REQUEST_CODE_MASTER_PLUS,
-                deltaPct = VOLUME_STEP_PCT,
+                deltaPct = cfg.masterStepPct,
             ),
         )
 
-        val contentIntent = PendingIntent.getActivity(
-            this,
-            NOTIFICATION_REQUEST_CODE,
-            Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            },
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        val contentIntent = MultiviewFloatingLauncher.buildPendingIntent(
+            context = this,
+            requestCode = NOTIFICATION_REQUEST_CODE,
+            floatingWindow = cfg.openInFloatingWindow,
         )
         val noopIntent = serviceActionPendingIntent(ACTION_NOOP, REQUEST_CODE_NOOP)
 
-        // Swallow stray/double taps on the card body and stream cards so rapid +/- tapping
-        // never accidentally opens Multiview; only the title/icon header opens the app.
+        // Swallow stray/double taps on card body so rapid +/- tapping never accidentally opens Multiview.
         collapsedViews.setOnClickPendingIntent(R.id.auroraCompactRoot, noopIntent)
         collapsedViews.setOnClickPendingIntent(R.id.auroraCompactHeaderInfo, contentIntent)
         expandedViews.setOnClickPendingIntent(R.id.auroraExpandedRoot, noopIntent)
@@ -574,9 +580,6 @@ class MultiviewBackgroundPlaybackService : Service() {
             expandedViews.setOnClickPendingIntent(POD_IDS[i].pod, noopIntent)
         }
 
-        // Note: Do NOT call setSilent(true) or setGroup(...) here — HyperOS treats both
-        // as signals to fold the card into "More notifications". Sound/vibration stay off
-        // via the channel's setSound(null, null) + enableVibration(false).
         val deleteIntent = serviceActionPendingIntent(ACTION_RESTORE, REQUEST_CODE_RESTORE)
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
@@ -595,6 +598,7 @@ class MultiviewBackgroundPlaybackService : Service() {
             .setOnlyAlertOnce(true)
             .setDeleteIntent(deleteIntent)
             .build()
+
         notification.flags = notification.flags or
             Notification.FLAG_NO_CLEAR or
             Notification.FLAG_ONGOING_EVENT
@@ -666,13 +670,11 @@ class MultiviewBackgroundPlaybackService : Service() {
         val podBg: Int,
         val avatar: Int,
         val name: Int,
+        val volTrack: Int,
         val volPill: Int,
-        val volBorder: Int,
         val volText: Int,
         val minus: Int,
         val plus: Int,
-        val mute: Int,
-        val muteIcon: Int,
     )
 
     companion object {
@@ -710,58 +712,57 @@ class MultiviewBackgroundPlaybackService : Service() {
             R.id.auroraCompactAvatar3,
         )
 
+        private val DOT_IDS = intArrayOf(
+            R.id.auroraDot0,
+            R.id.auroraDot1,
+            R.id.auroraDot2,
+            R.id.auroraDot3,
+        )
+
         private val POD_IDS = arrayOf(
             PodViewIds(
                 pod = R.id.auroraPod0,
                 podBg = R.id.auroraPodBg0,
                 avatar = R.id.auroraAvatar0,
                 name = R.id.auroraName0,
+                volTrack = R.id.auroraVolTrack0,
                 volPill = R.id.auroraVolPill0,
-                volBorder = R.id.auroraVolBorder0,
                 volText = R.id.auroraVolText0,
                 minus = R.id.auroraMinus0,
                 plus = R.id.auroraPlus0,
-                mute = R.id.auroraMute0,
-                muteIcon = R.id.auroraMuteIcon0,
             ),
             PodViewIds(
                 pod = R.id.auroraPod1,
                 podBg = R.id.auroraPodBg1,
                 avatar = R.id.auroraAvatar1,
                 name = R.id.auroraName1,
+                volTrack = R.id.auroraVolTrack1,
                 volPill = R.id.auroraVolPill1,
-                volBorder = R.id.auroraVolBorder1,
                 volText = R.id.auroraVolText1,
                 minus = R.id.auroraMinus1,
                 plus = R.id.auroraPlus1,
-                mute = R.id.auroraMute1,
-                muteIcon = R.id.auroraMuteIcon1,
             ),
             PodViewIds(
                 pod = R.id.auroraPod2,
                 podBg = R.id.auroraPodBg2,
                 avatar = R.id.auroraAvatar2,
                 name = R.id.auroraName2,
+                volTrack = R.id.auroraVolTrack2,
                 volPill = R.id.auroraVolPill2,
-                volBorder = R.id.auroraVolBorder2,
                 volText = R.id.auroraVolText2,
                 minus = R.id.auroraMinus2,
                 plus = R.id.auroraPlus2,
-                mute = R.id.auroraMute2,
-                muteIcon = R.id.auroraMuteIcon2,
             ),
             PodViewIds(
                 pod = R.id.auroraPod3,
                 podBg = R.id.auroraPodBg3,
                 avatar = R.id.auroraAvatar3,
                 name = R.id.auroraName3,
+                volTrack = R.id.auroraVolTrack3,
                 volPill = R.id.auroraVolPill3,
-                volBorder = R.id.auroraVolBorder3,
                 volText = R.id.auroraVolText3,
                 minus = R.id.auroraMinus3,
                 plus = R.id.auroraPlus3,
-                mute = R.id.auroraMute3,
-                muteIcon = R.id.auroraMuteIcon3,
             ),
         )
 
@@ -784,7 +785,6 @@ class MultiviewBackgroundPlaybackService : Service() {
         private fun ensureNotificationChannel(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            // Remove older channels so HyperOS registers a clean active-shade channel
             runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
             runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ID_V2) }
             manager.createNotificationChannel(

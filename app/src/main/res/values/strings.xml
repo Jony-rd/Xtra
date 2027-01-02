@@ -2745,4 +2745,18 @@ Tap to search everywhere</string>
     <string name="multiview_refresh_live" translatable="false">Refresh live</string>
     <string name="multiview_refreshing_live" translatable="false">Refreshing live streams…</string>
     <string name="multiview_chat_health_content_desc" translatable="false">Stream buffer and latency, tap to seek live</string>
+    <string name="settings_aurora_category" translatable="false">Multiview notification &amp; PiP</string>
+    <string name="multiview_open_in_floating" translatable="false">Open in floating window mode</string>
+    <string name="multiview_open_in_floating_summary" translatable="false">Double-tapping overlay PiP or tapping the notification header opens Xtra in floating window mode.</string>
+    <string name="aurora_bar_height_title" translatable="false">Volume bar height (dp)</string>
+    <string name="aurora_stream_btn_height_title" translatable="false">Stream − / + button height (dp)</string>
+    <string name="aurora_master_btn_height_title" translatable="false">Master bar &amp; button height (dp)</string>
+    <string name="aurora_master_btn_width_title" translatable="false">Master − / + button width (dp)</string>
+    <string name="aurora_avatar_size_title" translatable="false">Stream avatar size (dp)</string>
+    <string name="aurora_glow_percent_title" translatable="false">Card glow intensity (%)</string>
+    <string name="aurora_glitter_percent_title" translatable="false">Micro-glitter amount (%)</string>
+    <string name="aurora_master_step_title" translatable="false">Master volume step (%)</string>
+    <string name="aurora_reset_stock" translatable="false">Reset notification layout to stock</string>
+    <string name="aurora_reset_stock_summary" translatable="false">Restore default Studio Dual-Key sizes, glow, glitter, and ±10% step.</string>
+    <string name="aurora_reset_stock_done" translatable="false">Restored Studio Dual-Key defaults</string>
 </resources>

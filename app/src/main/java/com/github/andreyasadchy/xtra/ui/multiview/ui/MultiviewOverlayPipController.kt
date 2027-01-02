@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.Choreographer
 import android.view.ContextThemeWrapper
 import android.view.GestureDetector
 import android.view.Gravity
@@ -403,38 +404,78 @@ object MultiviewOverlayPipController {
         val scaleDetector = ScaleGestureDetector(
             appContext,
             object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-                    cancelGlide()
-                    return true
+                private val choreographer = Choreographer.getInstance()
+                private var targetWidthF = params.width.toFloat()
+                private var anchorCenterX = params.x + params.width / 2f
+                private var anchorCenterY = params.y + params.height / 2f
+                private var frameScheduled = false
+                private var lastAppliedW = params.width
+                private var lastAppliedH = params.height
+
+                private val applyScaleFrame = Choreographer.FrameCallback {
+                    frameScheduled = false
+                    commitTarget(force = false)
                 }
 
-                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                private fun commitTarget(force: Boolean) {
                     val (screenW, screenH) = fullScreenSize(wm, appContext)
                     val minW = dp(110)
                     val maxW = (screenW * 0.92f).roundToInt().coerceAtLeast(minW)
                     val maxH = (screenH * 0.72f).roundToInt().coerceAtLeast(dp(64))
                     val (nextW, nextH) = fitSizeToAspect(
-                        desiredW = (params.width * detector.scaleFactor).roundToInt(),
+                        desiredW = targetWidthF.roundToInt(),
                         ratio = aspectRatio,
                         minW = minW,
                         maxW = maxW,
                         minH = dp(64),
                         maxH = maxH,
                     )
-                    if (nextW == params.width && nextH == params.height) return true
-
-                    val centerX = params.x + params.width / 2f
-                    val centerY = params.y + params.height / 2f
+                    if (!force && kotlin.math.abs(nextW - lastAppliedW) < 4 && kotlin.math.abs(nextH - lastAppliedH) < 4) {
+                        return
+                    }
+                    if (nextW == params.width && nextH == params.height) return
                     params.width = nextW
                     params.height = nextH
-                    params.x = clampX((centerX - nextW / 2f).roundToInt(), nextW, screenW)
-                    params.y = clampY((centerY - nextH / 2f).roundToInt(), nextH, screenH)
+                    params.x = clampX((anchorCenterX - nextW / 2f).roundToInt(), nextW, screenW)
+                    params.y = clampY((anchorCenterY - nextH / 2f).roundToInt(), nextH, screenH)
+                    lastAppliedW = nextW
+                    lastAppliedH = nextH
                     layoutTiles(nextW, nextH)
                     runCatching { wm.updateViewLayout(root, params) }
+                }
+
+                override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                    cancelGlide()
+                    targetWidthF = params.width.toFloat()
+                    anchorCenterX = params.x + params.width / 2f
+                    anchorCenterY = params.y + params.height / 2f
+                    lastAppliedW = params.width
+                    lastAppliedH = params.height
+                    return true
+                }
+
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    val (screenW, screenH) = fullScreenSize(wm, appContext)
+                    val minW = dp(110).toFloat()
+                    val maxW = (screenW * 0.92f).coerceAtLeast(minW)
+                    val maxH = (screenH * 0.72f).coerceAtLeast(dp(64).toFloat())
+                    val maxWByH = if (aspectRatio > 0f) maxH * aspectRatio else maxW
+                    val rawFactor = detector.scaleFactor.coerceIn(0.75f, 1.35f)
+                    val smoothedFactor = 1f + (rawFactor - 1f) * 0.85f
+                    targetWidthF = (targetWidthF * smoothedFactor).coerceIn(minW, minOf(maxW, maxWByH))
+                    if (!frameScheduled) {
+                        frameScheduled = true
+                        choreographer.postFrameCallback(applyScaleFrame)
+                    }
                     return true
                 }
 
                 override fun onScaleEnd(detector: ScaleGestureDetector) {
+                    if (frameScheduled) {
+                        choreographer.removeFrameCallback(applyScaleFrame)
+                        frameScheduled = false
+                    }
+                    commitTarget(force = true)
                     appContext.prefs().edit()
                         .putInt(currentWidthPrefKey, params.width)
                         .putInt(PREF_X, params.x)

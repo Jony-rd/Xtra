@@ -2009,35 +2009,14 @@ class MultiviewFragment : Fragment(R.layout.fragment_multiview) {
                 MultiviewBackgroundControlBridge.toggleMuteAll()
             },
             onExpand = {
-                val intent = Intent(appContext, MainActivity::class.java).apply {
-                    addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP,
-                    )
-                }
-                val pi = PendingIntent.getActivity(
-                    appContext,
-                    2099,
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                val floating = com.github.andreyasadchy.xtra.ui.multiview.playback.AuroraNotificationPrefs
+                    .read(appContext)
+                    .openInFloatingWindow
+                MultiviewFloatingLauncher.launch(
+                    context = appContext,
+                    requestCode = 2099,
+                    floatingWindow = floating,
                 )
-                val sent = runCatching {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        val opts = ActivityOptions.makeBasic()
-                            .setPendingIntentBackgroundActivityStartMode(
-                                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
-                            )
-                            .toBundle()
-                        pi.send(appContext, 0, null, null, null, null, opts)
-                    } else {
-                        pi.send()
-                    }
-                    true
-                }.getOrDefault(false)
-                if (!sent) {
-                    runCatching { appContext.startActivity(intent) }
-                }
             },
             onClose = {
                 val keepPlaying = appContext.prefs().getBoolean(C.PLAYER_KEEP_PLAYING_AFTER_PIP_CLOSED, false)
