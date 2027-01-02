@@ -2759,4 +2759,13 @@ Tap to search everywhere</string>
     <string name="aurora_reset_stock" translatable="false">Reset notification layout to stock</string>
     <string name="aurora_reset_stock_summary" translatable="false">Restore default Studio Dual-Key sizes, glow, glitter, and ±10% step.</string>
     <string name="aurora_reset_stock_done" translatable="false">Restored Studio Dual-Key defaults</string>
+    <string name="aurora_custom_bg_title" translatable="false">Notification background photo</string>
+    <string name="aurora_custom_bg_summary_empty" translatable="false">Default smoked aurora — tap to choose a photo</string>
+    <string name="aurora_custom_bg_summary_set" translatable="false">Custom photo active — tap to change or remove</string>
+    <string name="aurora_custom_bg_change" translatable="false">Choose new photo</string>
+    <string name="aurora_custom_bg_remove" translatable="false">Remove photo</string>
+    <string name="aurora_custom_bg_saved" translatable="false">Notification background photo updated</string>
+    <string name="aurora_custom_bg_failed" translatable="false">Could not load that image</string>
+    <string name="aurora_custom_bg_removed" translatable="false">Custom background photo removed</string>
+    <string name="aurora_custom_bg_dim_title" translatable="false">Custom photo dark dim (%)</string>
 </resources>

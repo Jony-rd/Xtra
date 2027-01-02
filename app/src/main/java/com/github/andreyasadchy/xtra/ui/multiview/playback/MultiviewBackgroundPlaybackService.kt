@@ -25,6 +25,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import coil3.BitmapImage
+import coil3.asDrawable
 import coil3.imageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -155,6 +156,8 @@ class MultiviewBackgroundPlaybackService : Service() {
     private val avatarCache = ConcurrentHashMap<String, Bitmap>()
     private val failedAvatarUrls = ConcurrentHashMap.newKeySet<String>()
     private var assetFetchJob: Job? = null
+    private var customBgBitmap: Bitmap? = null
+    private var customBgVersion: Long = -1L
     private var isStopping = false
 
     override fun onCreate() {
@@ -256,31 +259,40 @@ class MultiviewBackgroundPlaybackService : Service() {
 
     private fun fetchMissingAssetsAndRefresh(streams: List<MultiviewBackgroundControlBridge.StreamItem>) {
         if (streams.isEmpty() || isStopping) return
-        val pendingUrls = streams
-            .mapNotNull { it.avatarUrl?.trim()?.takeIf { url -> url.isNotEmpty() } }
-            .distinct()
-            .filter { url ->
-                !failedAvatarUrls.contains(url) &&
-                    (!avatarCache.containsKey(url) || StreamerPaletteCache.getCached(url) == null)
-            }
-        if (pendingUrls.isEmpty()) return
+        val missing = streams.filter { item ->
+            val url = item.avatarUrl?.trim().orEmpty()
+            url.isNotEmpty() && (
+                (!avatarCache.containsKey(url) && !failedAvatarUrls.contains(url)) ||
+                    StreamerPaletteCache.getCached(url) == null
+                )
+        }
+        if (missing.isEmpty()) return
 
         assetFetchJob?.cancel()
         assetFetchJob = serviceScope.launch {
             var changed = false
-            for (url in pendingUrls) {
+            for (item in missing) {
                 if (isStopping) return@launch
-                val bmp = withContext(Dispatchers.IO) { loadAvatarBitmap(url) }
-                if (bmp != null) {
-                    avatarCache[url] = bmp
-                    if (StreamerPaletteCache.getCached(url) == null) {
-                        withContext(Dispatchers.Default) {
-                            StreamerPaletteCache.computeAndCache(url, bmp)
-                        }
+                val url = item.avatarUrl?.trim().orEmpty()
+                if (url.isEmpty()) continue
+                if (StreamerPaletteCache.getCached(url) == null) {
+                    runCatching {
+                        StreamerPaletteCache.loadOrExtract(
+                            context = applicationContext,
+                            url = url,
+                            seedKey = item.identity,
+                        )
                     }
                     changed = true
-                } else {
-                    failedAvatarUrls.add(url)
+                }
+                if (!avatarCache.containsKey(url) && !failedAvatarUrls.contains(url)) {
+                    val bmp = withContext(Dispatchers.IO) { loadAvatarBitmap(url) }
+                    if (bmp != null) {
+                        avatarCache[url] = bmp
+                        changed = true
+                    } else {
+                        failedAvatarUrls.add(url)
+                    }
                 }
             }
             if (changed && !isStopping) {
@@ -289,6 +301,15 @@ class MultiviewBackgroundPlaybackService : Service() {
                 manager?.notify(NOTIFICATION_ID, buildNotification(latest))
             }
         }
+    }
+
+    private fun resolveCustomBackground(): Bitmap? {
+        val ver = AuroraNotificationPrefs.customBgVersion(this)
+        if (ver != customBgVersion) {
+            customBgVersion = ver
+            customBgBitmap = if (ver > 0L) AuroraNotificationPrefs.loadCustomBgBitmap(this) else null
+        }
+        return customBgBitmap
     }
 
     private suspend fun loadAvatarBitmap(url: String): Bitmap? = runCatching {
@@ -338,7 +359,9 @@ class MultiviewBackgroundPlaybackService : Service() {
         val collapsedViews = RemoteViews(packageName, R.layout.notification_multiview_aurora_collapsed)
         val expandedViews = RemoteViews(packageName, R.layout.notification_multiview_aurora_expanded)
 
-        // Sized carefully (~695 KB total across both RemoteViews) to stay safely below the 1 MB Binder cap.
+        val customBg = resolveCustomBackground()
+
+        // Sized carefully (~681 KB total across both RemoteViews) to stay safely below the 1 MB Binder cap.
         collapsedViews.setImageViewBitmap(
             R.id.auroraCompactBg,
             AuroraNotificationArt.renderCompactBackground(
@@ -349,6 +372,8 @@ class MultiviewBackgroundPlaybackService : Service() {
                 mutedFlags = mutedFlags,
                 glowStrength = cfg.glowStrength,
                 glitterScale = cfg.glitterScale,
+                customBackground = customBg,
+                customBgDim = cfg.customBgDim,
             ),
         )
         expandedViews.setImageViewBitmap(
@@ -361,6 +386,8 @@ class MultiviewBackgroundPlaybackService : Service() {
                 mutedFlags = mutedFlags,
                 glowStrength = cfg.glowStrength,
                 glitterScale = cfg.glitterScale,
+                customBackground = customBg,
+                customBgDim = cfg.customBgDim,
             ),
         )
 

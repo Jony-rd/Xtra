@@ -331,6 +331,7 @@ object C {
     const val AURORA_GLOW_PERCENT = "aurora_glow_percent"
     const val AURORA_GLITTER_PERCENT = "aurora_glitter_percent"
     const val AURORA_MASTER_STEP_PCT = "aurora_master_step_pct"
+    const val AURORA_CUSTOM_BG_DIM_PCT = "aurora_custom_bg_dim_pct"
     const val MULTIVIEW_WATCH_CREDIT_MODE = "multiview_watch_credit_mode"
     const val PLAYER_SHOW_UPTIME = "player_show_uptime"
     const val PROXY_PLAYBACK_ACCESS_TOKEN = "proxy_playback_access_token"

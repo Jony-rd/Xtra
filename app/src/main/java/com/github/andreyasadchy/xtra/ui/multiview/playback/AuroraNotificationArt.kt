@@ -37,6 +37,8 @@ internal object AuroraNotificationArt {
         mutedFlags: List<Boolean> = emptyList(),
         glowStrength: Float = 0.75f,
         glitterScale: Float = 1.2f,
+        customBackground: Bitmap? = null,
+        customBgDim: Float = 0.52f,
         seed: Long = 20261231L,
     ): Bitmap {
         val w = widthPx.coerceAtLeast(180)
@@ -53,20 +55,48 @@ internal object AuroraNotificationArt {
         canvas.save()
         canvas.clipPath(clipPath)
 
-        // Deep smoked obsidian base
-        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, 0f, w.toFloat(), h.toFloat(),
-                intArrayOf(
-                    Color.parseColor("#FC090B12"),
-                    Color.parseColor("#FC0E1119"),
-                    Color.parseColor("#FC080A10"),
-                ),
-                null,
-                Shader.TileMode.CLAMP,
+        if (customBackground != null && !customBackground.isRecycled) {
+            val scale = maxOf(
+                w.toFloat() / customBackground.width.coerceAtLeast(1),
+                h.toFloat() / customBackground.height.coerceAtLeast(1),
             )
+            val dx = (w - customBackground.width * scale) / 2f
+            val dy = (h - customBackground.height * scale) / 2f
+            val photoShader = BitmapShader(customBackground, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                setLocalMatrix(Matrix().apply {
+                    setScale(scale, scale)
+                    postTranslate(dx, dy)
+                })
+            }
+            canvas.drawRect(
+                rect,
+                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                    shader = photoShader
+                },
+            )
+            val scrimAlpha = (customBgDim.coerceIn(0f, 0.92f) * 255f).roundToInt()
+            if (scrimAlpha > 0) {
+                canvas.drawRect(
+                    rect,
+                    Paint().apply { color = Color.argb(scrimAlpha, 8, 10, 16) },
+                )
+            }
+        } else {
+            // Deep smoked obsidian base
+            val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, w.toFloat(), h.toFloat(),
+                    intArrayOf(
+                        Color.parseColor("#FC090B12"),
+                        Color.parseColor("#FC0E1119"),
+                        Color.parseColor("#FC080A10"),
+                    ),
+                    null,
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            canvas.drawRect(rect, basePaint)
         }
-        canvas.drawRect(rect, basePaint)
 
         // Subtle atmospheric streamer edge washes (dimmed for muted channels)
         if (glow > 0.02f) {
@@ -170,6 +200,8 @@ internal object AuroraNotificationArt {
         mutedFlags: List<Boolean> = emptyList(),
         glowStrength: Float = 0.75f,
         glitterScale: Float = 1.2f,
+        customBackground: Bitmap? = null,
+        customBgDim: Float = 0.52f,
     ): Bitmap {
         return renderExpandedBackground(
             widthPx = widthPx.coerceAtLeast(180),
@@ -179,6 +211,8 @@ internal object AuroraNotificationArt {
             mutedFlags = mutedFlags,
             glowStrength = glowStrength,
             glitterScale = glitterScale,
+            customBackground = customBackground,
+            customBgDim = customBgDim,
             seed = 20261299L,
         )
     }

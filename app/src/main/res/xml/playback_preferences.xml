@@ -55,5 +55,7 @@
     <EditTextPreference android:defaultValue="75" android:inputType="number" android:key="aurora_glow_percent" android:singleLine="true" android:title="@string/aurora_glow_percent_title" app:iconSpaceReserved="false" app:useSimpleSummaryProvider="true" />
     <EditTextPreference android:defaultValue="120" android:inputType="number" android:key="aurora_glitter_percent" android:singleLine="true" android:title="@string/aurora_glitter_percent_title" app:iconSpaceReserved="false" app:useSimpleSummaryProvider="true" />
     <EditTextPreference android:defaultValue="10" android:inputType="number" android:key="aurora_master_step_pct" android:singleLine="true" android:title="@string/aurora_master_step_title" app:iconSpaceReserved="false" app:useSimpleSummaryProvider="true" />
+    <Preference android:key="aurora_custom_bg" android:summary="@string/aurora_custom_bg_summary_empty" android:title="@string/aurora_custom_bg_title" app:iconSpaceReserved="false" />
+    <EditTextPreference android:defaultValue="52" android:inputType="number" android:key="aurora_custom_bg_dim_pct" android:singleLine="true" android:title="@string/aurora_custom_bg_dim_title" app:iconSpaceReserved="false" app:useSimpleSummaryProvider="true" />
     <Preference android:key="aurora_reset_stock" android:summary="@string/aurora_reset_stock_summary" android:title="@string/aurora_reset_stock" app:iconSpaceReserved="false" />
 </androidx.preference.PreferenceScreen>

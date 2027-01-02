@@ -3,6 +3,7 @@ package com.github.andreyasadchy.xtra.ui.settings
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import androidx.activity.result.contract.ActivityResultContracts
 import android.text.InputType
 import android.util.TypedValue
 import android.view.View
@@ -44,6 +45,19 @@ import kotlinx.coroutines.launch
 
 class PlayerSettingsFragment : MaterialPreferenceFragment() {
     private val viewModel: SettingsViewModel by activityViewModels { SettingsViewModelFactory }
+    private val auroraPhotoPickerLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val ctx = context ?: return@registerForActivityResult
+        if (uri == null) return@registerForActivityResult
+        val ok = com.github.andreyasadchy.xtra.ui.multiview.playback.AuroraNotificationPrefs
+            .saveCustomBgFromUri(ctx, uri)
+        updateAuroraCustomBgSummary()
+        com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewBackgroundControlBridge.notifyChanged()
+        Toast.makeText(
+            ctx,
+            if (ok) R.string.aurora_custom_bg_saved else R.string.aurora_custom_bg_failed,
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
     private val moonshineModelManager
         get() = (requireContext().applicationContext as XtraApp).xtraModule.moonshineModelManager
     private var engineJob: Job? = null
@@ -543,6 +557,7 @@ class PlayerSettingsFragment : MaterialPreferenceFragment() {
             C.AURORA_GLOW_PERCENT to InputType.TYPE_CLASS_NUMBER,
             C.AURORA_GLITTER_PERCENT to InputType.TYPE_CLASS_NUMBER,
             C.AURORA_MASTER_STEP_PCT to InputType.TYPE_CLASS_NUMBER,
+            C.AURORA_CUSTOM_BG_DIM_PCT to InputType.TYPE_CLASS_NUMBER,
         )
         numericKeys.forEach { (key, type) ->
             findPreference<EditTextPreference>(key)?.apply {
@@ -564,6 +579,29 @@ class PlayerSettingsFragment : MaterialPreferenceFragment() {
             }
             true
         }
+        updateAuroraCustomBgSummary()
+        findPreference<Preference>("aurora_custom_bg")?.setOnPreferenceClickListener {
+            val ctx = requireContext()
+            val hasCustom = com.github.andreyasadchy.xtra.ui.multiview.playback.AuroraNotificationPrefs.hasCustomBg(ctx)
+            if (hasCustom) {
+                requireActivity().getAlertDialogBuilder()
+                    .setTitle(R.string.aurora_custom_bg_title)
+                    .setPositiveButton(R.string.aurora_custom_bg_change) { _, _ ->
+                        auroraPhotoPickerLauncher.launch("image/*")
+                    }
+                    .setNegativeButton(R.string.aurora_custom_bg_remove) { _, _ ->
+                        com.github.andreyasadchy.xtra.ui.multiview.playback.AuroraNotificationPrefs.clearCustomBg(ctx)
+                        updateAuroraCustomBgSummary()
+                        com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewBackgroundControlBridge.notifyChanged()
+                        Toast.makeText(ctx, R.string.aurora_custom_bg_removed, Toast.LENGTH_SHORT).show()
+                    }
+                    .setNeutralButton(android.R.string.cancel, null)
+                    .show()
+            } else {
+                auroraPhotoPickerLauncher.launch("image/*")
+            }
+            true
+        }
         findPreference<Preference>("aurora_reset_stock")?.setOnPreferenceClickListener {
             val ctx = requireContext()
             com.github.andreyasadchy.xtra.ui.multiview.playback.AuroraNotificationPrefs.resetToStock(ctx)
@@ -576,6 +614,7 @@ class PlayerSettingsFragment : MaterialPreferenceFragment() {
                 C.AURORA_GLOW_PERCENT to "75",
                 C.AURORA_GLITTER_PERCENT to "120",
                 C.AURORA_MASTER_STEP_PCT to "10",
+                C.AURORA_CUSTOM_BG_DIM_PCT to "52",
             )
             defaults.forEach { (key, value) ->
                 findPreference<EditTextPreference>(key)?.text = value
@@ -584,6 +623,15 @@ class PlayerSettingsFragment : MaterialPreferenceFragment() {
             Toast.makeText(ctx, R.string.aurora_reset_stock_done, Toast.LENGTH_SHORT).show()
             true
         }
+    }
+
+    private fun updateAuroraCustomBgSummary() {
+        val ctx = context ?: return
+        val pref = findPreference<Preference>("aurora_custom_bg") ?: return
+        val hasCustom = com.github.andreyasadchy.xtra.ui.multiview.playback.AuroraNotificationPrefs.hasCustomBg(ctx)
+        pref.setSummary(
+            if (hasCustom) R.string.aurora_custom_bg_summary_set else R.string.aurora_custom_bg_summary_empty,
+        )
     }
 
     private fun downloadPercent(downloadedBytes: Long, totalBytes: Long): Int =
