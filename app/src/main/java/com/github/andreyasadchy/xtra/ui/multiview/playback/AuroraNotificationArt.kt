@@ -173,8 +173,8 @@ internal object AuroraNotificationArt {
         density: Float,
         accentColor: Int,
     ): Bitmap {
-        val w = widthPx.coerceAtLeast(100)
-        val h = heightPx.coerceAtLeast(140)
+        val w = widthPx.coerceAtLeast(44)
+        val h = heightPx.coerceAtLeast(64)
         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val corner = 13f * density
