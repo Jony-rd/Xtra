@@ -22,6 +22,7 @@ import android.view.View
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import coil3.BitmapImage
 import coil3.asDrawable
 import coil3.imageLoader
@@ -154,18 +155,18 @@ class MultiviewBackgroundPlaybackService : Service() {
         acquireBackgroundLocks()
         ensureNotificationChannel(this)
         MultiviewBackgroundControlBridge.registerService(this)
-        appIconBitmap = AuroraNotificationArt.renderAppIconRounded(this, sizePx = 44)
+        appIconBitmap = AuroraNotificationArt.renderAppIconRounded(this, sizePx = 36)
         speakerOnBitmap = AuroraNotificationArt.renderTintedIcon(
             this,
             R.drawable.baseline_volume_up_black_24,
             Color.WHITE,
-            sizePx = 28,
+            sizePx = 24,
         )
         speakerOffBitmap = AuroraNotificationArt.renderTintedIcon(
             this,
             R.drawable.baseline_volume_off_black_24,
             Color.parseColor("#FFFFB3C1"),
-            sizePx = 28,
+            sizePx = 24,
         )
 
         val initialNotification = buildNotification(MultiviewBackgroundControlBridge.snapshot())
@@ -337,22 +338,23 @@ class MultiviewBackgroundPlaybackService : Service() {
         val collapsedViews = RemoteViews(packageName, R.layout.notification_multiview_aurora_collapsed)
         val expandedViews = RemoteViews(packageName, R.layout.notification_multiview_aurora_expanded)
 
-        // Binder-safe sharp dimensions (~670 KB total across both RemoteViews)
+        // Native XML handles all card/bar borders & buttons, freeing Binder budget for high-res
+        // micro-glitter backgrounds (~790 KB total across both RemoteViews, safe under 1 MB cap).
         collapsedViews.setImageViewBitmap(
             R.id.auroraCompactBg,
             AuroraNotificationArt.renderCompactBackground(
-                widthPx = 360,
-                heightPx = 60,
-                density = 0.94f,
+                widthPx = 440,
+                heightPx = 64,
+                density = 1.0f,
                 accentColors = accentColors,
             ),
         )
         expandedViews.setImageViewBitmap(
             R.id.auroraExpandedBg,
             AuroraNotificationArt.renderExpandedBackground(
-                widthPx = 416,
-                heightPx = 230,
-                density = 1.08f,
+                widthPx = 540,
+                heightPx = 294,
+                density = 1.25f,
                 accentColors = accentColors,
             ),
         )
@@ -379,15 +381,6 @@ class MultiviewBackgroundPlaybackService : Service() {
         expandedViews.setOnClickPendingIntent(R.id.auroraMuteAllBtn, muteAllIntent)
         expandedViews.setOnClickPendingIntent(R.id.auroraStopBtn, stopIntent)
 
-        val count = streams.size.coerceIn(1, MAX_PODS)
-        val podDpW = (328f - (count - 1) * 5f) / count
-        val podBgW = (podDpW * (88f / 150f)).roundToInt().coerceIn(44, 196)
-        val podBgDensity = (podBgW / podDpW).coerceIn(0.48f, 1.0f)
-        val pillDpW = (podDpW - 8f).coerceAtLeast(48f)
-        val volPillH = 32
-        val volPillDensity = volPillH / 22f
-        val volPillW = (pillDpW * volPillDensity).roundToInt().coerceIn(88, 460)
-
         for (i in 0 until MAX_PODS) {
             val ids = POD_IDS[i]
             val compactAvatarId = COMPACT_AVATAR_IDS[i]
@@ -412,20 +405,17 @@ class MultiviewBackgroundPlaybackService : Service() {
                     avatar = rawAvatar,
                     accentColor = accent,
                     initialChar = initial,
-                    sizePx = 36,
-                    density = 0.82f,
+                    sizePx = 30,
+                    density = 0.72f,
                 ),
             )
 
             expandedViews.setViewVisibility(ids.pod, View.VISIBLE)
-            expandedViews.setImageViewBitmap(
+            // Native XML 1dp vector border tinted to this streamer's exact accent color
+            expandedViews.setInt(
                 ids.podBg,
-                AuroraNotificationArt.renderPodBackground(
-                    widthPx = podBgW,
-                    heightPx = 88,
-                    density = podBgDensity,
-                    accentColor = accent,
-                ),
+                "setColorFilter",
+                ColorUtils.setAlphaComponent(accent, 0xBF),
             )
             expandedViews.setImageViewBitmap(
                 ids.avatar,
@@ -433,21 +423,33 @@ class MultiviewBackgroundPlaybackService : Service() {
                     avatar = rawAvatar,
                     accentColor = accent,
                     initialChar = initial,
-                    sizePx = 56,
-                    density = 1.27f,
+                    sizePx = 48,
+                    density = 1.0f,
                 ),
             )
             expandedViews.setTextViewText(ids.name, item.displayName)
             expandedViews.setImageViewBitmap(
                 ids.volPill,
-                AuroraNotificationArt.renderVolumePill(
-                    widthPx = volPillW,
-                    heightPx = volPillH,
-                    density = volPillDensity,
+                AuroraNotificationArt.renderSharpVolumeFill(
+                    widthPx = 200,
                     percent = pct,
                     accentColor = accent,
                     isMuted = isMuted,
                 ),
+            )
+            val volStroke = if (isMuted) {
+                Color.parseColor("#B8FF4D6D")
+            } else {
+                ColorUtils.setAlphaComponent(accent, 0xD9)
+            }
+            expandedViews.setInt(ids.volBorder, "setColorFilter", volStroke)
+            expandedViews.setTextViewText(
+                ids.volText,
+                if (isMuted) "MUTE" else "$pct%",
+            )
+            expandedViews.setTextColor(
+                ids.volText,
+                if (isMuted) Color.parseColor("#FFE4E6") else Color.WHITE,
             )
 
             val baseReq = REQUEST_CODE_POD_BASE + i * 3
@@ -591,6 +593,8 @@ class MultiviewBackgroundPlaybackService : Service() {
         val avatar: Int,
         val name: Int,
         val volPill: Int,
+        val volBorder: Int,
+        val volText: Int,
         val minus: Int,
         val plus: Int,
         val mute: Int,
@@ -634,6 +638,8 @@ class MultiviewBackgroundPlaybackService : Service() {
                 avatar = R.id.auroraAvatar0,
                 name = R.id.auroraName0,
                 volPill = R.id.auroraVolPill0,
+                volBorder = R.id.auroraVolBorder0,
+                volText = R.id.auroraVolText0,
                 minus = R.id.auroraMinus0,
                 plus = R.id.auroraPlus0,
                 mute = R.id.auroraMute0,
@@ -645,6 +651,8 @@ class MultiviewBackgroundPlaybackService : Service() {
                 avatar = R.id.auroraAvatar1,
                 name = R.id.auroraName1,
                 volPill = R.id.auroraVolPill1,
+                volBorder = R.id.auroraVolBorder1,
+                volText = R.id.auroraVolText1,
                 minus = R.id.auroraMinus1,
                 plus = R.id.auroraPlus1,
                 mute = R.id.auroraMute1,
@@ -656,6 +664,8 @@ class MultiviewBackgroundPlaybackService : Service() {
                 avatar = R.id.auroraAvatar2,
                 name = R.id.auroraName2,
                 volPill = R.id.auroraVolPill2,
+                volBorder = R.id.auroraVolBorder2,
+                volText = R.id.auroraVolText2,
                 minus = R.id.auroraMinus2,
                 plus = R.id.auroraPlus2,
                 mute = R.id.auroraMute2,
@@ -667,6 +677,8 @@ class MultiviewBackgroundPlaybackService : Service() {
                 avatar = R.id.auroraAvatar3,
                 name = R.id.auroraName3,
                 volPill = R.id.auroraVolPill3,
+                volBorder = R.id.auroraVolBorder3,
+                volText = R.id.auroraVolText3,
                 minus = R.id.auroraMinus3,
                 plus = R.id.auroraPlus3,
                 mute = R.id.auroraMute3,
