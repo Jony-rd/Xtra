@@ -375,6 +375,18 @@ object MultiviewOverlayPipController {
                 override fun onDown(e: MotionEvent): Boolean = true
 
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    val (screenW, screenH) = fullScreenSize(wm, appContext)
+                    val maxFlushX = (screenW - params.width).coerceAtLeast(0)
+                    if (params.x < 0 || params.x > maxFlushX) {
+                        // Pop tucked edge-peek PiP cleanly back out flush against that edge.
+                        cancelGlide()
+                        val flushX = if (params.x < 0) 0 else maxFlushX
+                        val clampedY = clampY(params.y, params.height, screenH)
+                        mainHandler.removeCallbacks(hideControlsRunnable)
+                        controlsOverlay?.visibility = View.GONE
+                        glideTo(appContext, root, wm, params, flushX, clampedY, dp(900).toFloat())
+                        return true
+                    }
                     val overlay = controlsOverlay ?: return true
                     if (overlay.visibility == View.VISIBLE) {
                         mainHandler.removeCallbacks(hideControlsRunnable)
