@@ -1,5 +1,8 @@
 package com.github.andreyasadchy.xtra.ui.multiview.ui
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
@@ -15,7 +18,9 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.VelocityTracker
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -29,6 +34,8 @@ import com.github.andreyasadchy.xtra.ui.multiview.MultiviewSessionState
 import com.github.andreyasadchy.xtra.ui.multiview.playback.MultiviewPlaybackCoordinator
 import com.github.andreyasadchy.xtra.util.prefs
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
@@ -39,8 +46,9 @@ import kotlin.math.roundToInt
  * can be dragged flush into the status bar / notch corners.
  *
  * Gestures:
- * - Drag anywhere (single finger)
- * - Pinch to resize (maintains multiview grid aspect ratio)
+ * - Drag anywhere (single finger); deliberate push past left/right edges tucks to peek
+ * - Flick like a puck on ice to glide smoothly to screen edges/corners (stops flush)
+ * - Pinch to resize (maintains aspect ratio, saved separately per layout & stream count)
  * - Double-tap anywhere to expand back into full Multiview
  * - Single-tap to briefly show minimal Mute / Close (x) corner buttons
  */
@@ -48,8 +56,11 @@ object MultiviewOverlayPipController {
 
     private const val PREF_X = "multiview_overlay_pip_x"
     private const val PREF_Y = "multiview_overlay_pip_y"
-    private const val PREF_WIDTH = "multiview_overlay_pip_width"
+    private const val PREF_WIDTH_PREFIX = "multiview_overlay_pip_width"
     private const val CONTROLS_AUTO_HIDE_MS = 3500L
+    private const val FLICK_PROJECTION_SEC = 0.34f
+    private const val FLICK_MIN_DURATION_MS = 180L
+    private const val FLICK_MAX_DURATION_MS = 480L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var windowManager: WindowManager? = null
@@ -62,8 +73,11 @@ object MultiviewOverlayPipController {
     private val tileViews = linkedMapOf<String, PlayerView>()
 
     private var aspectRatio: Float = 16f / 9f
+    private var currentWidthPrefKey: String = "${PREF_WIDTH_PREFIX}_AUTO_1"
     private var currentPlacements: List<TilePlacement> = emptyList()
     private var isLandscapePlan: Boolean = false
+    private var glideAnimator: ValueAnimator? = null
+    private var velocityTracker: VelocityTracker? = null
     private var onToggleMuteAllCallback: (() -> Unit)? = null
     private var isAnyAudibleCallback: (() -> Boolean)? = null
     private var onExpandCallback: (() -> Unit)? = null
@@ -138,9 +152,10 @@ object MultiviewOverlayPipController {
         val maxH = (screenH * 0.72f).roundToInt().coerceAtLeast(dp(72))
         val portraitBaseW = minOf(screenW, screenH)
         val defaultW = (portraitBaseW * 0.56f).roundToInt().coerceIn(minW, maxW)
+        currentWidthPrefKey = widthPrefKey(state.layoutMode.name, state.identities.size)
         val prefs = appContext.prefs()
         val (widthPx, heightPx) = fitSizeToAspect(
-            desiredW = prefs.getInt(PREF_WIDTH, defaultW),
+            desiredW = prefs.getInt(currentWidthPrefKey, defaultW),
             ratio = aspectRatio,
             minW = minW,
             maxW = maxW,
@@ -305,6 +320,8 @@ object MultiviewOverlayPipController {
     }
 
     private fun dismissInternal(stopPlayback: Boolean) {
+        cancelGlide()
+        recycleVelocityTracker()
         mainHandler.removeCallbacks(hideControlsRunnable)
         mainHandler.removeCallbacks(delayedExpandDismissRunnable)
         val coordinator = coordinatorRef
@@ -349,6 +366,7 @@ object MultiviewOverlayPipController {
         var initialTouchX = 0f
         var initialTouchY = 0f
         var isDragging = false
+        var wasMultiTouch = false
 
         val gestureDetector = GestureDetector(
             appContext,
@@ -369,6 +387,7 @@ object MultiviewOverlayPipController {
                 }
 
                 override fun onDoubleTap(e: MotionEvent): Boolean {
+                    cancelGlide()
                     // Launch MainActivity FIRST while the TYPE_APPLICATION_OVERLAY window is
                     // still visible so Android 14+/HyperOS grants background-launch exemption.
                     // MultiviewFragment.onStart() immediately dismisses this overlay; the
@@ -384,6 +403,11 @@ object MultiviewOverlayPipController {
         val scaleDetector = ScaleGestureDetector(
             appContext,
             object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                    cancelGlide()
+                    return true
+                }
+
                 override fun onScale(detector: ScaleGestureDetector): Boolean {
                     val (screenW, screenH) = fullScreenSize(wm, appContext)
                     val minW = dp(110)
@@ -412,7 +436,7 @@ object MultiviewOverlayPipController {
 
                 override fun onScaleEnd(detector: ScaleGestureDetector) {
                     appContext.prefs().edit()
-                        .putInt(PREF_WIDTH, params.width)
+                        .putInt(currentWidthPrefKey, params.width)
                         .putInt(PREF_X, params.x)
                         .putInt(PREF_Y, params.y)
                         .apply()
@@ -420,20 +444,35 @@ object MultiviewOverlayPipController {
             },
         )
 
+        val viewConfig = ViewConfiguration.get(appContext)
+        val minFlickVelocity = max(dp(380).toFloat(), viewConfig.scaledMinimumFlingVelocity * 4f)
+        val maxFlickVelocity = viewConfig.scaledMaximumFlingVelocity.toFloat()
+
         root.setOnTouchListener { _, event ->
             scaleDetector.onTouchEvent(event)
             gestureDetector.onTouchEvent(event)
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    cancelGlide()
+                    recycleVelocityTracker()
+                    velocityTracker = VelocityTracker.obtain()
+                    addRawMovement(velocityTracker, event)
                     initialX = params.x
                     initialY = params.y
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     isDragging = false
+                    wasMultiTouch = false
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    wasMultiTouch = true
+                    isDragging = false
+                    cancelGlide()
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!scaleDetector.isInProgress && event.pointerCount == 1) {
+                    addRawMovement(velocityTracker, event)
+                    if (!wasMultiTouch && !scaleDetector.isInProgress && event.pointerCount == 1) {
                         val dx = event.rawX - initialTouchX
                         val dy = event.rawY - initialTouchY
                         if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
@@ -449,20 +488,57 @@ object MultiviewOverlayPipController {
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (isDragging) {
-                        val (screenW, screenH) = fullScreenSize(wm, appContext)
-                        val settledX = settleEdgePeekX(params.x, params.width, screenW)
-                        if (settledX != params.x) {
-                            params.x = settledX
-                            runCatching { wm.updateViewLayout(root, params) }
+                    addRawMovement(velocityTracker, event)
+                    var vx = 0f
+                    var vy = 0f
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        velocityTracker?.let { vt ->
+                            vt.computeCurrentVelocity(1000, maxFlickVelocity)
+                            vx = vt.xVelocity
+                            vy = vt.yVelocity
                         }
-                        params.y = clampY(params.y, params.height, screenH)
-                        appContext.prefs().edit()
-                            .putInt(PREF_X, params.x)
-                            .putInt(PREF_Y, params.y)
-                            .apply()
-                        isDragging = false
                     }
+                    recycleVelocityTracker()
+
+                    if (isDragging && !wasMultiTouch) {
+                        val (screenW, screenH) = fullScreenSize(wm, appContext)
+                        val maxFlushX = (screenW - params.width).coerceAtLeast(0)
+                        val speed = hypot(vx, vy)
+                        val inLeftPeek = params.x < 0
+                        val inRightPeek = params.x > maxFlushX
+                        val flickingOutOfPeek = (inLeftPeek && vx > minFlickVelocity) ||
+                            (inRightPeek && vx < -minFlickVelocity)
+
+                        if ((inLeftPeek || inRightPeek) && !flickingOutOfPeek) {
+                            // Deliberate edge-peek tuck: hold neatly at the peek offset
+                            val settledX = settleEdgePeekX(params.x, params.width, screenW)
+                            if (settledX != params.x) {
+                                params.x = settledX
+                                runCatching { wm.updateViewLayout(root, params) }
+                            }
+                            params.y = clampY(params.y, params.height, screenH)
+                            savePosition(appContext, params.x, params.y)
+                        } else if (speed >= minFlickVelocity) {
+                            val (targetX, targetY) = computeFlickTarget(
+                                startX = params.x,
+                                startY = params.y,
+                                vx = vx,
+                                vy = vy,
+                                width = params.width,
+                                height = params.height,
+                                screenW = screenW,
+                                screenH = screenH,
+                            )
+                            glideTo(appContext, root, wm, params, targetX, targetY, speed)
+                        } else {
+                            params.x = clampX(params.x, params.width, screenW)
+                            params.y = clampY(params.y, params.height, screenH)
+                            runCatching { wm.updateViewLayout(root, params) }
+                            savePosition(appContext, params.x, params.y)
+                        }
+                    }
+                    isDragging = false
+                    wasMultiTouch = false
                 }
             }
             true
@@ -565,6 +641,131 @@ object MultiviewOverlayPipController {
         val minVisible = dp(48).coerceAtMost(height)
         // y = 0 places the sharp top edge completely flush at the top of the screen over the status bar & notch
         return y.coerceIn(0, screenH - minVisible)
+    }
+
+    private fun widthPrefKey(modeName: String, streamCount: Int): String {
+        val count = streamCount.coerceIn(1, 4)
+        return "${PREF_WIDTH_PREFIX}_${modeName}_$count"
+    }
+
+    private fun savePosition(context: Context, x: Int, y: Int) {
+        context.prefs().edit()
+            .putInt(PREF_X, x)
+            .putInt(PREF_Y, y)
+            .apply()
+    }
+
+    private fun addRawMovement(tracker: VelocityTracker?, event: MotionEvent) {
+        tracker ?: return
+        val rawEvent = MotionEvent.obtain(event)
+        rawEvent.setLocation(event.rawX, event.rawY)
+        tracker.addMovement(rawEvent)
+        rawEvent.recycle()
+    }
+
+    private fun recycleVelocityTracker() {
+        runCatching { velocityTracker?.recycle() }
+        velocityTracker = null
+    }
+
+    private fun computeFlickTarget(
+        startX: Int,
+        startY: Int,
+        vx: Float,
+        vy: Float,
+        width: Int,
+        height: Int,
+        screenW: Int,
+        screenH: Int,
+    ): Pair<Int, Int> {
+        val maxFlushX = (screenW - width).coerceAtLeast(0)
+        val maxFlushY = (screenH - height).coerceAtLeast(0)
+        val rawTargetX = startX + vx * FLICK_PROJECTION_SEC
+        val rawTargetY = startY + vy * FLICK_PROJECTION_SEC
+
+        val edgeSnapX = dp(76).toFloat()
+        val edgeSnapY = dp(90).toFloat()
+        val snapVel = dp(300).toFloat()
+
+        // Flicks stop strictly flush on screen edges/corners (never accidentally off-screen)
+        val targetX = when {
+            vx < -snapVel && rawTargetX <= edgeSnapX -> 0
+            vx > snapVel && rawTargetX >= maxFlushX - edgeSnapX -> maxFlushX
+            else -> clampX(rawTargetX.roundToInt(), width, screenW)
+        }
+        val targetY = when {
+            vy < -snapVel && rawTargetY <= edgeSnapY -> 0
+            vy > snapVel && rawTargetY >= maxFlushY - edgeSnapY -> maxFlushY
+            else -> rawTargetY.roundToInt().coerceIn(0, maxFlushY)
+        }
+        return targetX to targetY
+    }
+
+    private fun glideTo(
+        appContext: Context,
+        root: FrameLayout,
+        wm: WindowManager,
+        params: WindowManager.LayoutParams,
+        targetX: Int,
+        targetY: Int,
+        launchSpeed: Float,
+    ) {
+        cancelGlide()
+        val fromX = params.x
+        val fromY = params.y
+        val dx = (targetX - fromX).toFloat()
+        val dy = (targetY - fromY).toFloat()
+        val dist = hypot(dx, dy)
+        if (dist < 2f) {
+            params.x = targetX
+            params.y = targetY
+            runCatching { wm.updateViewLayout(root, params) }
+            savePosition(appContext, targetX, targetY)
+            return
+        }
+
+        val durationMs = ((dist / max(launchSpeed * 0.58f, dp(600).toFloat())) * 1000f)
+            .toLong()
+            .coerceIn(FLICK_MIN_DURATION_MS, FLICK_MAX_DURATION_MS)
+        var cancelled = false
+
+        glideAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = DecelerateInterpolator(2.2f)
+            addUpdateListener { anim ->
+                if (!isActive || rootView !== root) {
+                    cancel()
+                    return@addUpdateListener
+                }
+                val f = anim.animatedValue as Float
+                params.x = (fromX + dx * f).roundToInt()
+                params.y = (fromY + dy * f).roundToInt()
+                runCatching { wm.updateViewLayout(root, params) }
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (glideAnimator === animation) {
+                        glideAnimator = null
+                    }
+                    if (!cancelled && isActive && rootView === root) {
+                        params.x = targetX
+                        params.y = targetY
+                        runCatching { wm.updateViewLayout(root, params) }
+                        savePosition(appContext, targetX, targetY)
+                    }
+                }
+            })
+            start()
+        }
+    }
+
+    private fun cancelGlide() {
+        glideAnimator?.cancel()
+        glideAnimator = null
     }
 
     private fun dp(value: Int): Int = (value * density).roundToInt()
