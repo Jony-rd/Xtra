@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Network
+import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
@@ -1843,6 +1844,32 @@ class MultiviewPlaybackCoordinator(
             job.invokeOnCompletion {
                 if (slot.primaryRestoreJob === job) slot.primaryRestoreJob = null
             }
+        }
+    }
+
+    /**
+     * Applies updated per-stream volumes immediately to live ExoPlayer instances even while
+     * the Multiview UI is stopped (PiP or background). Intentionally skips tearing down the
+     * foreground notification service so Mute All never dismisses the Unmute controls.
+     */
+    fun applyAudioVolumes(audioVolumes: Map<String, Float>) {
+        val applyNow = {
+            this.audioVolumes = audioVolumes
+            val fallbackVolume = activeVolume()
+            slots.values.forEach { slot ->
+                slot.player.volume = MultiviewAudioPolicy.volumeFor(
+                    identity = slot.identity,
+                    audioVolumes = audioVolumes,
+                    hiddenForVaft = slot.hiddenForVaft,
+                    fallbackVolume = if (slot.identity == activeIdentity) fallbackVolume else 0f,
+                )
+                updateWatchCreditInput(slot)
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyNow()
+        } else {
+            Handler(Looper.getMainLooper()).post(applyNow)
         }
     }
 

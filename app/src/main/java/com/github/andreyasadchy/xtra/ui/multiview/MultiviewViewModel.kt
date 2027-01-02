@@ -834,6 +834,8 @@ class MultiviewViewModel(
         next.audioVolumes.forEach { (id, vol) ->
             if (vol > 0.001f) lastNonZeroVolumes[id.lowercase()] = vol
         }
+        // Push live volume changes straight to ExoPlayer even when Fragment is stopped (PiP / bg)
+        playbackCoordinator.applyAudioVolumes(next.audioVolumes)
         MultiviewBackgroundControlBridge.notifyChanged()
     }
 
@@ -871,6 +873,21 @@ class MultiviewViewModel(
                         ?: 1f
                 }
                 setAudioVolume(identity, target)
+            },
+            onAdjustAllVolume = { deltaPct ->
+                val current = _state.value
+                val identities = current.streams.mapNotNull(MultiviewSessionReducer::stableIdentity)
+                if (identities.isEmpty()) return@attach
+                val updatedVolumes = current.audioVolumes.toMutableMap()
+                val audibleIds = identities.filter { (audioVolume(it) * 100f).roundToInt() > 0 }
+                val targets = if (deltaPct > 0 && audibleIds.isEmpty()) identities else audibleIds
+                targets.forEach { id ->
+                    val curPct = (audioVolume(id) * 100f).roundToInt()
+                    val nextPct = (curPct + deltaPct).coerceIn(0, 100)
+                    if (curPct > 0) lastNonZeroVolumes[id.lowercase()] = curPct / 100f
+                    updatedVolumes[id] = nextPct / 100f
+                }
+                update(current.copy(audioVolumes = updatedVolumes))
             },
             onMuteAllToggle = {
                 val current = _state.value

@@ -2,7 +2,7 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/auroraExpandedRoot"
     android:layout_width="match_parent"
-    android:layout_height="204dp">
+    android:layout_height="228dp">
 
     <ImageView
         android:id="@+id/auroraExpandedBg"
@@ -29,29 +29,38 @@
             android:paddingStart="2dp"
             android:paddingEnd="2dp">
 
-            <ImageView
-                android:id="@+id/auroraAppIcon"
-                android:layout_width="19dp"
-                android:layout_height="19dp"
-                android:contentDescription="@null"
-                android:scaleType="fitCenter" />
-
-            <TextView
-                android:id="@+id/auroraTitle"
+            <LinearLayout
+                android:id="@+id/auroraHeaderInfo"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_marginEnd="6dp"
+                android:layout_height="match_parent"
                 android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:shadowColor="#CC000000"
-                android:shadowDy="1"
-                android:shadowRadius="2"
-                android:text="Multiview"
-                android:textColor="#FFFFFFFF"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:id="@+id/auroraAppIcon"
+                    android:layout_width="19dp"
+                    android:layout_height="19dp"
+                    android:contentDescription="@null"
+                    android:scaleType="fitCenter" />
+
+                <TextView
+                    android:id="@+id/auroraTitle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:shadowColor="#CC000000"
+                    android:shadowDy="1"
+                    android:shadowRadius="2"
+                    android:text="Multiview"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/auroraMuteAllBtn"
@@ -668,6 +677,89 @@
                     </LinearLayout>
                 </LinearLayout>
             </FrameLayout>
+        </LinearLayout>
+
+        <!-- Slim low-height global volume bar with sharp corners -->
+        <LinearLayout
+            android:id="@+id/auroraGlobalRow"
+            android:layout_width="match_parent"
+            android:layout_height="22dp"
+            android:layout_marginTop="7dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="28dp"
+                android:layout_height="match_parent"
+                android:gravity="center_vertical|start"
+                android:includeFontPadding="false"
+                android:text="ALL"
+                android:textColor="#B8FFFFFF"
+                android:textSize="9.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/auroraGlobalMinus"
+                android:layout_width="34dp"
+                android:layout_height="match_parent"
+                android:background="@drawable/bg_aurora_btn"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:text="−"
+                android:textColor="#FFFFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <FrameLayout
+                android:layout_width="0dp"
+                android:layout_height="18dp"
+                android:layout_marginStart="5dp"
+                android:layout_marginEnd="5dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_aurora_vol_track">
+
+                <ImageView
+                    android:id="@+id/auroraGlobalVolFill"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="fitXY" />
+
+                <ImageView
+                    android:id="@+id/auroraGlobalVolBorder"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="fitXY"
+                    android:src="@drawable/bg_aurora_vol_border" />
+
+                <TextView
+                    android:id="@+id/auroraGlobalVolText"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:shadowColor="#CC000000"
+                    android:shadowDy="1"
+                    android:shadowRadius="2"
+                    android:text="100%"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/auroraGlobalPlus"
+                android:layout_width="34dp"
+                android:layout_height="match_parent"
+                android:background="@drawable/bg_aurora_btn"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:text="+"
+                android:textColor="#FFFFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>

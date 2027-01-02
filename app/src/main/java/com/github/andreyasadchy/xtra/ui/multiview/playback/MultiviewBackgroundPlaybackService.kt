@@ -68,6 +68,9 @@ internal object MultiviewBackgroundControlBridge {
     private var onAdjustVolume: ((identity: String, deltaPct: Int) -> Unit)? = null
 
     @Volatile
+    private var onAdjustAllVolume: ((deltaPct: Int) -> Unit)? = null
+
+    @Volatile
     private var onToggleMute: ((identity: String) -> Unit)? = null
 
     @Volatile
@@ -80,6 +83,7 @@ internal object MultiviewBackgroundControlBridge {
         owner: Any,
         snapshotProvider: () -> List<StreamItem>,
         onAdjustVolume: (identity: String, deltaPct: Int) -> Unit,
+        onAdjustAllVolume: (deltaPct: Int) -> Unit,
         onToggleMute: (identity: String) -> Unit,
         onMuteAllToggle: () -> Unit,
         onStopAll: () -> Unit,
@@ -87,6 +91,7 @@ internal object MultiviewBackgroundControlBridge {
         ownerRef = owner
         this.snapshotProvider = snapshotProvider
         this.onAdjustVolume = onAdjustVolume
+        this.onAdjustAllVolume = onAdjustAllVolume
         this.onToggleMute = onToggleMute
         this.onMuteAllToggle = onMuteAllToggle
         this.onStopAll = onStopAll
@@ -98,6 +103,7 @@ internal object MultiviewBackgroundControlBridge {
         ownerRef = null
         snapshotProvider = null
         onAdjustVolume = null
+        onAdjustAllVolume = null
         onToggleMute = null
         onMuteAllToggle = null
         onStopAll = null
@@ -122,6 +128,10 @@ internal object MultiviewBackgroundControlBridge {
 
     fun adjustVolume(identity: String, deltaPct: Int) {
         onAdjustVolume?.invoke(identity, deltaPct)
+    }
+
+    fun adjustAllVolume(deltaPct: Int) {
+        onAdjustAllVolume?.invoke(deltaPct)
     }
 
     fun toggleMute(identity: String) {
@@ -196,6 +206,16 @@ class MultiviewBackgroundPlaybackService : Service() {
                     MultiviewBackgroundControlBridge.adjustVolume(identity, deltaPct)
                 }
                 scheduleRender()
+            }
+            ACTION_STEP_ALL_VOLUME -> {
+                val deltaPct = intent.getIntExtra(EXTRA_DELTA_PCT, 0)
+                if (deltaPct != 0) {
+                    MultiviewBackgroundControlBridge.adjustAllVolume(deltaPct)
+                }
+                scheduleRender()
+            }
+            ACTION_NOOP -> {
+                // Intentionally swallows stray/double taps around controls so Multiview does not open.
             }
             ACTION_TOGGLE_MUTE -> {
                 val identity = intent.getStringExtra(EXTRA_IDENTITY)
@@ -490,6 +510,49 @@ class MultiviewBackgroundPlaybackService : Service() {
             }
         }
 
+        // Slim global volume bar (average of audible streams; MUTE if all 0%)
+        val audiblePcts = streams.map { (it.volume * 100f).roundToInt().coerceIn(0, 100) }.filter { it > 0 }
+        val masterPct = if (audiblePcts.isEmpty()) 0 else audiblePcts.average().roundToInt().coerceIn(0, 100)
+        val masterMuted = streams.isNotEmpty() && audiblePcts.isEmpty()
+        expandedViews.setImageViewBitmap(
+            R.id.auroraGlobalVolFill,
+            AuroraNotificationArt.renderSharpVolumeFill(
+                widthPx = 200,
+                percent = masterPct,
+                accentColor = Color.parseColor("#60A5FA"),
+                isMuted = masterMuted,
+            ),
+        )
+        expandedViews.setInt(
+            R.id.auroraGlobalVolBorder,
+            "setColorFilter",
+            if (masterMuted) Color.parseColor("#B8FF4D6D") else Color.parseColor("#B893C5FD"),
+        )
+        expandedViews.setTextViewText(
+            R.id.auroraGlobalVolText,
+            if (masterMuted) "MUTE" else "$masterPct%",
+        )
+        expandedViews.setTextColor(
+            R.id.auroraGlobalVolText,
+            if (masterMuted) Color.parseColor("#FFE4E6") else Color.WHITE,
+        )
+        expandedViews.setOnClickPendingIntent(
+            R.id.auroraGlobalMinus,
+            serviceActionPendingIntent(
+                action = ACTION_STEP_ALL_VOLUME,
+                requestCode = REQUEST_CODE_MASTER_MINUS,
+                deltaPct = -VOLUME_STEP_PCT,
+            ),
+        )
+        expandedViews.setOnClickPendingIntent(
+            R.id.auroraGlobalPlus,
+            serviceActionPendingIntent(
+                action = ACTION_STEP_ALL_VOLUME,
+                requestCode = REQUEST_CODE_MASTER_PLUS,
+                deltaPct = VOLUME_STEP_PCT,
+            ),
+        )
+
         val contentIntent = PendingIntent.getActivity(
             this,
             NOTIFICATION_REQUEST_CODE,
@@ -498,6 +561,18 @@ class MultiviewBackgroundPlaybackService : Service() {
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val noopIntent = serviceActionPendingIntent(ACTION_NOOP, REQUEST_CODE_NOOP)
+
+        // Swallow stray/double taps on the card body and stream cards so rapid +/- tapping
+        // never accidentally opens Multiview; only the title/icon header opens the app.
+        collapsedViews.setOnClickPendingIntent(R.id.auroraCompactRoot, noopIntent)
+        collapsedViews.setOnClickPendingIntent(R.id.auroraCompactHeaderInfo, contentIntent)
+        expandedViews.setOnClickPendingIntent(R.id.auroraExpandedRoot, noopIntent)
+        expandedViews.setOnClickPendingIntent(R.id.auroraGlobalRow, noopIntent)
+        expandedViews.setOnClickPendingIntent(R.id.auroraHeaderInfo, contentIntent)
+        for (i in 0 until MAX_PODS) {
+            expandedViews.setOnClickPendingIntent(POD_IDS[i].pod, noopIntent)
+        }
 
         // Note: Do NOT call setSilent(true) or setGroup(...) here — HyperOS treats both
         // as signals to fold the card into "More notifications". Sound/vibration stay off
@@ -518,7 +593,6 @@ class MultiviewBackgroundPlaybackService : Service() {
             .setOngoing(true)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
-            .setContentIntent(contentIntent)
             .setDeleteIntent(deleteIntent)
             .build()
         notification.flags = notification.flags or
@@ -610,13 +684,18 @@ class MultiviewBackgroundPlaybackService : Service() {
         private const val REQUEST_CODE_MUTE_ALL = 1110
         private const val REQUEST_CODE_STOP = 1111
         private const val REQUEST_CODE_RESTORE = 1112
+        private const val REQUEST_CODE_NOOP = 1113
+        private const val REQUEST_CODE_MASTER_MINUS = 1114
+        private const val REQUEST_CODE_MASTER_PLUS = 1115
         private const val REQUEST_CODE_POD_BASE = 1120
         private const val MAX_PODS = 4
         private const val VOLUME_STEP_PCT = 5
 
         private const val ACTION_STOP = "com.github.andreyasadchy.xtra.action.STOP_MULTIVIEW_BACKGROUND"
         private const val ACTION_RESTORE = "com.github.andreyasadchy.xtra.action.RESTORE_MULTIVIEW_NOTIFICATION"
+        private const val ACTION_NOOP = "com.github.andreyasadchy.xtra.action.MULTIVIEW_NOTIFICATION_NOOP"
         private const val ACTION_STEP_VOLUME = "com.github.andreyasadchy.xtra.action.MULTIVIEW_STEP_VOLUME"
+        private const val ACTION_STEP_ALL_VOLUME = "com.github.andreyasadchy.xtra.action.MULTIVIEW_STEP_ALL_VOLUME"
         private const val ACTION_TOGGLE_MUTE = "com.github.andreyasadchy.xtra.action.MULTIVIEW_TOGGLE_MUTE"
         private const val ACTION_MUTE_ALL = "com.github.andreyasadchy.xtra.action.MULTIVIEW_MUTE_ALL"
         private const val ACTION_REFRESH = "com.github.andreyasadchy.xtra.action.MULTIVIEW_REFRESH_NOTIFICATION"
